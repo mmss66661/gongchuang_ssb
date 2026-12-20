@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>整车解算台 · 麦轮与机械臂</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f7;color:#16283b;font:15px/1.55 "Microsoft YaHei UI",sans-serif}
+main{max-width:1120px;margin:auto;padding:24px}header{background:#102e41;color:white;padding:26px 28px;border-radius:14px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:.035em}header p{color:#bfe2e1}h2{font-size:19px;margin-bottom:6px}
+h3{font-size:15px;margin:14px 0 8px;color:#145868}section{border:1px solid #d5dfe4;background:white;border-radius:14px;margin-top:16px;padding:20px}
+small,.note{font-size:13px;color:#4f6272}.row,.fields{display:grid;gap:14px}.row{grid-template-columns:1fr 1fr}
+.fields{grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:12px}label{font-size:13px;display:flex;flex-direction:column;gap:4px;color:#405260}
+input,button,.button{font:inherit;border-radius:6px;padding:9px 10px;border:1px solid #aabdc9;background:white;color:#152d42;min-width:0}
+input{width:100%;font-size:16px;font-variant-numeric:tabular-nums}input:focus,button:focus{outline:3px solid #43c6bb}
+.button,button{cursor:pointer;display:inline-block;white-space:nowrap}.primary{background:#9debd9;border-color:#9debd9}
+.actions{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
+.readout{font:15px/1.8 Consolas,"Microsoft YaHei",monospace;font-variant-numeric:tabular-nums;background:#eef6f6;color:#134b53;border-left:3px solid #278579;border-radius:5px;padding:10px 13px;margin-top:12px;white-space:pre-line;overflow-wrap:anywhere}
+.warn{background:#fff3de;color:#803b08;border-left-color:#e69d3b}
+.board{margin:12px auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}.motor{color:#d3e7eb;background:#15374b;padding:11px 13px;border-radius:8px;font-size:13px}
+.motor strong{font:600 20px/1.5 Consolas,"Microsoft YaHei",monospace;display:block;color:#fff}
+#tip{color:#fff5cc;min-height:1em}#armplot{background:#f4f8fa;border-radius:8px;width:100%;height:228px;display:block;margin:12px 0}
+#plan{display:block;width:100%;max-height:360px;background:#f4f8fa;border-radius:9px}
+.mini{margin:12px 0;display:flex;gap:8px;flex-wrap:wrap}
+hr{border:0;border-bottom:1px solid #dae1e5;margin:15px 0}details{margin-top:14px}summary{cursor:pointer;color:#166659}
+.row>*{min-width:0}#xfields,#zfields{grid-template-columns:repeat(6,minmax(0,1fr))}#xfields>label,#zfields>label{grid-column:span 2}#xfields>label:nth-child(n+4),#zfields>label:nth-child(n+4){grid-column:span 3}
+@media(max-width:760px){main{padding:10px}.row{grid-template-columns:minmax(0,1fr);gap:0}header,section{padding:16px}h1{font-size:22px}.motor strong{font-size:17px}}
+@media(max-width:430px){.fields,#xfields,#zfields{gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}#xfields>label,#zfields>label,#xfields>label:nth-child(n+4),#zfields>label:nth-child(n+4){grid-column:span 1}#xfields>label:nth-child(3),#zfields>label:nth-child(3){grid-column:span 2}.motor{padding:9px}.board{grid-template-columns:repeat(2,minmax(0,1fr))}.motor{overflow-wrap:anywhere}}
+@media print{body{background:white}header{color:#102e41;background:white;padding:0}header p{color:inherit}section{break-inside:avoid}.actions,#tip{display:none}main{padding:0}.row{display:block}}
+</style></head>
+<body><main>
+<header><div><h1>整车解算台</h1><p>鹿小班 F103 / F407 · 离线计算，不连接电机</p><a href="整车运动仿真.html" style="color:#9debd9" target="_blank" rel="noopener">打开三维运动仿真 ↗</a></div>
+<div><div class="actions"><button id="save" class="primary">导出测量记录</button><button id="load">导入</button><button onclick="window.print()">打印</button></div>
+<input type="file" id="file" accept=".json" hidden><div id="tip" aria-live="polite"></div></div></header>
+<section><h2>01　X / Z 实测记录</h2>
+<p class="note">填机械内端和外端、最低点和最高点。X、Z 读小屏 0x31 单圈原值。跨过 65535 → 0 记 +1，反向记 −1。没看到跨圈过程时不能猜圈数。灰色占位仅供回忆，不参加计算。</p>
+<div class="readout warn">旧示例的 Z 取料点 6577 与后报的 34500～65000 不一致。先核对实物和圈次，表内结果只用于测量，不能直接解除限位。未导出前请不要刷新。</div>
+<div class="row">
+<div><h3>X 轴 · ID 5 · 伸出时读数减小</h3><div class="fields" id="xfields"></div><div class="readout" id="xout"></div></div>
+<div><h3>Z 轴 · ID 6 · 抬升时读数增大</h3><div class="fields" id="zfields"></div><div class="readout" id="zout"></div></div>
+</div><p class="note" style="margin-top:10px">X 距离量云台中心到夹持中心的水平直线距离，Z 高度量同一夹持基准离地的高度。A、B 可以取安全行程内任意两点。记录同一开度下的数据，避免把夹爪转动带来的高度变化计入升降。</p>
+</section>
+<div class="row">
+<section><h2>02　麦轮解算</h2><p class="note">车体 +X 向前，+Y 向左，逆时针为正。四个位置对应车头朝上时的俯视图。</p>
+<h3>底盘参数</h3><div class="fields" id="drive"></div>
+<h3>前进、横移与转向</h3><div class="fields" id="travel"></div>
+<div class="board" id="motors"></div><div class="readout" id="dout"></div>
+<p class="note">脉冲按实际电机方向显示，CW 为正。旋转与平移同时输入用于验算，比赛协议仍分开发送 move 和 turn。</p>
+<details><summary>直行、横移、转角的实测补偿</summary><div class="fields" id="tune"></div><div class="readout" id="dcal"></div>
+<p class="note">默认在同一组初始参数下测试。转角用惯导补偿前首段实测值。横移增益和转向系数已联动修正直行比例，不直接当作车体尺寸。</p></details>
+<details><summary>从四轮编码器反算位移</summary><div class="fields" id="ticks"></div><div class="readout" id="odo"></div>
+<p class="note">输入各电机 0x36 终值减初值，CW 增加，每转 65536 计数。结果为车体坐标系运动分量，未修正打滑。</p></details>
+</section>
+<section><h2>03　机械臂反解</h2><p class="note">原点在达妙回转轴。以下为协议示例坐标转成的毫米值，不代表可达点。上位机仍发米。</p>
+<h3>目标物料底面中心</h3><div class="fields" id="target"></div>
+<h3>装配与安装基准</h3><div class="fields" id="basis"></div>
+<svg id="armplot" role="img" aria-label="机械臂俯视投影，车头朝上，目标和齿条有横向偏移"></svg>
+<div class="readout" id="aout"></div><p class="note">输出的编码值以 A 点为参考，包含圈次。投影图不表示碰撞间隙。达妙角度只在给定安装零点及回转范围后显示，须另核 PMAX。</p>
+<details><summary>用小屏读数反查夹持点和料盘对位</summary>
+<p class="note">先完成第 01 项两点实测，再填当前原值和从 A 点开始的有符号跨圈次数。达妙按直连、逆时针读数增加计算。可用原放料点 X 57923、Z 36145、达妙 −117.6° 交叉核对。</p>
+<div id="actual" class="fields"></div><div class="readout" id="fk"></div>
+<p class="note">料槽中心在以料盘轴为圆心、半径 52 mm 的圆上。径向偏差只检验夹持点能否落在该圆上，不能验证槽号、角度或避障。</p></details>
+</section>
+</div>
+<section><h2>04　料盘、夹爪与摆桥</h2>
+<div class="row"><div><h3>料盘与夹爪脉宽</h3><div class="fields" id="servo"></div><div class="readout" id="sout"></div>
+<p class="note">槽位按实测 2500 / 1640 / 774 µs。夹爪开度为控制标尺，不能用它直接推算物料是否夹紧。</p></div>
+<div><h3>CAD 参考姿态</h3><div class="fields" id="parts"></div><div class="readout" id="pout"></div>
+<p class="note">爪指角为从 CAD 快照向外旋转的相对角度。计算的两内弧中心距离不能替代真实夹持间隙。摆桥没有主动驱动。</p></div></div>
+<hr>
+<div class="row"><div>
+<h3>05　云台与料盘干涉复核</h3>
+<p class="note">按实车的料盘安装方式调整后，取模型 Y = 106.5 mm 水平截面。绿色为杯壁，紫色为四个保留的云台支撑。输入相对 CAD 快照的转角，绕 Fusion +Y 为正。</p>
+<div id="sweep" class="fields" style="margin-top:12px"></div>
+<div class="mini"><button id="base">装配原姿态</button><button id="check">查看换槽中段</button></div>
+<div id="clash" class="readout"></div>
+<p class="note">这里的角度与达妙反馈、舵机角度无直接对应关系。截面按杯壁圆环和支撑截线的凸包估算，忽略螺孔。完整三维碰撞仍需按装配实况复核。</p>
+</div><div><svg id="plan" role="img" aria-label="料盘和云台紫色支撑的水平截面" viewBox="0 0 360 248"></svg></div></div>
+<h3>现场备注</h3><input type="text" id="memo" placeholder="例如车头方向、轮径、线束或干涉、各料槽实测偏差" maxlength="800" aria-label="现场备注">
+</section>
+</main><script>
+'use strict';
+const $=id=>document.getElementById(id), ids=['memo'];
+function fields(block,spec){
+ for(const [name,title,init,hint] of spec){
+   const l=document.createElement('label'), v=document.createElement('input');
+   l.textContent=title;v.type='number';v.step='any';v.id=name;v.value=init??'';v.placeholder=hint||'待测';
+   l.appendChild(v);$(block).appendChild(l);ids.push(name);
+ }
+}
+fields('xfields',[['xa','A 收回读数',null,'63894'],['xb','B 伸出读数',null,'578'],['xw','跨圈次数',0],['xp','A 半径 mm'],['xq','B 半径 mm']]);
+fields('zfields',[['za','A 低位读数',null,'34500'],['zb','B 高位读数',null,'65000'],['zw','跨圈次数',0],['zp','A 高度 mm'],['zq','B 高度 mm']]);
+fields('drive',[['D','轮径 mm',76],['W','左右轮距 mm',160],['L','前后轴距 mm',205],['ratio','电机转数 / 轮转',1],['micro','电机脉冲 / 转',3200],['ky','侧移增益',1],['kt','转向增益',1],['maxrpm','电机上限 RPM',60]]);
+fields('travel',[['f','前进 mm',1000],['l','左移 mm',0],['turn','转向 °',0]]);
+fields('ticks',[['c1','左后 ID 1'],['c2','右后 ID 2'],['c3','左前 ID 3'],['c4','右前 ID 4']]);
+fields('tune',[['f0','直行指令 mm',1000],['f1','直行实测 mm'],['l0','横移指令 mm',500],['l1','横移实测 mm'],['t0','转向指令 °',90],['t1','转向实测 °']]);
+fields('target',[['aX','前方 X mm',310],['aY','左方 Y mm',-70],['aZ','底面 Z mm',90]]);
+fields('basis',[['off','夹持中心侧偏 mm',10.55],['height','夹持点高于底面 mm'],['zero','朝前时达妙角 °'],['yawLo','臂角下限 °'],['yawHi','臂角上限 °'],['current','当前达妙角 °',-180]]);
+fields('actual',[['xnow','X 原值'],['xturns','X 跨圈',0],['znow','Z 原值'],['zturns','Z 跨圈',0],['dmnow','达妙读数 °']]);
+fields('servo',[['disk','料盘角度 °',154],['grip','夹爪开度 °',90]]);
+fields('parts',[['jaw','爪指外转 °',0],['roll','摆桥倾角 °',0],['slot','转盘偏差 °',1]]);
+fields('sweep',[['deltaYaw','云台相对角 °',0],['deltaTray','料盘相对角 °',0]]);
+const n=id=>$(id).value.trim()===''?NaN:Number($(id).value);
+const fmt=(v,k=2)=>Number.isFinite(v)?v.toFixed(k):'待测';
+function put(id,msg,bad=false){$(id).textContent=msg;$(id).classList.toggle('warn',bad)}
+const good=(...xs)=>xs.every(Number.isFinite),deg=Math.PI/180;
+function axis(id){
+ const x=id==='x',a=n(id+'a'),b=n(id+'b'),w=n(id+'w'),p=n(id+'p'),q=n(id+'q'),off=n('off');
+ const base=x?-26*1.5*Math.PI:5*16, dest=id+'out';
+ const ref='模型 '+fmt(base,4)+' mm/转';
+ if(!good(a,b,w)){put(dest,ref+'\n等待 A、B 两处读数');return null}
+ if(![a,b,w].every(Number.isSafeInteger)||Math.min(a,b)<0||Math.max(a,b)>65535||Math.abs(w)>100){
+  put(dest,'原值应为 0～65535 的整数，圈次需填有符号整数。',true);return null;
+ }
+ const dc=b-a+w*65536;
+ if(x?dc>=0:dc<=0){put(dest,'方向不符，请核对读数顺序及跨圈次数。',true);return null}
+ let msg=ref+'\n计数差 '+dc+'　理论轴向位移 '+fmt(dc*base/65536)+' mm';
+ if(!good(p,q)){put(dest,msg+'\n补全距离后计算实测比例');return null}
+ if(q<=p||(x&&(!good(off)||p<=Math.abs(off)))){put(dest,msg+'\n距离顺序或 X 半径无效，请检查。',true);return null}
+ const coord=v=>x?Math.sqrt(v*v-off*off):v;
+ const first=coord(p),last=coord(q),scale=(last-first)*65536/dc;
+ msg+='\n实测 '+fmt(scale,4)+' mm/转　偏差 '+fmt((scale/base-1)*100,1)+'%';
+ put(dest,msg,Math.abs(scale/base-1)>.08);
+ return {a,first,last,scale,dc}
+}
+function predict(label,fit,target){
+ if(!fit||!Number.isFinite(target))return label+' 编码待标定';
+ if(target<fit.first||target>fit.last)return label+' 超出实测区间';
+ const c=Math.round(fit.a+(target-fit.first)*65536/fit.scale),wrap=Math.floor(c/65536);
+ return label+' 原值 '+(c-wrap*65536)+'，相对 A 跨圈 '+wrap;
+}
+function wheels(){
+ const [d,w,l,r,p,g,t,x,y,a]=['D','W','L','ratio','micro','ky','kt','f','l','turn'].map(n);
+ $('motors').replaceChildren();
+ put('odo','等待四轮计数差和底盘参数');
+ if(!good(d,w,l,r,p,g,t,x,y,a)||Math.min(d,w,l,r,p,g,t)<=0||!Number.isSafeInteger(p)){
+  put('dout','请检查底盘参数和输入值。',true);put('dcal','请先补全底盘参数。',true);return;
+ }
+ const k=(l+w)/2*t, q=k*a*deg, m=p*r/(Math.PI*d);
+ const counts=['c1','c2','c3','c4'].map(n);
+ if(counts.every(Number.isSafeInteger)){
+   const [lr,rr,lf,rf]=counts.map((v,i)=>v*(i%2?-1:1)*Math.PI*d/(r*65536));
+   put('odo','前进 '+fmt((lr+rr+lf+rf)/4)+' mm　左移 '+fmt((lr-rr-lf+rf)/(4*g))+' mm\n转角 '+fmt((-lr+rr-lf+rf)/(4*k*deg),3)+'°');
+ }
+ const values=[x+g*y-q,x-g*y+q,x-g*y-q,x+g*y+q];
+ for(const i of [2,3,0,1]){
+   const v=values[i]*(i%2?-1:1),u=Math.round(Math.abs(v)*m)*(v<0?-1:1);
+   const cell=document.createElement('div');cell.className='motor';
+   cell.textContent=['左后 · ID 1','右后 · ID 2','左前 · ID 3','右前 · ID 4'][i];
+   const num=document.createElement('strong');num.textContent=u===0?'0':(u>0?'+':'')+u;
+   cell.appendChild(num);cell.append(u===0?'静止':(u>0?'CW':'CCW')+'　'+fmt(Math.abs(v))+' mm');$('motors').appendChild(cell);
+ }
+ const needed=Math.max(...values.map(Math.abs))*r/(Math.PI*d);
+ const top=n('maxrpm');
+ put('dout','每毫米 '+fmt(m,5)+' 脉冲　转向系数 '+fmt(k,1)+' mm\n理想最短时间 '+fmt(top>0?needed*60/top:NaN)+' s，未含加减速与通信');
+ const [xf,xr,yf,yr,tf,tr]=['f0','f1','l0','l1','t0','t1'].map(n);
+ const valid=(a,b)=>good(a,b)&&a*b>0,dr=valid(xf,xr)?xr/xf:NaN;
+ put('dcal','等效轮径 '+fmt(d*dr,3)+' mm\n侧移增益 '+fmt(valid(yf,yr)?g*dr*yf/yr:NaN,4)+'\n转向增益 '+fmt(valid(tf,tr)?t*dr*tf/tr:NaN,4))
+}
+function draw(s,b,a){
+ const svg=$('armplot'),w=svg.clientWidth||400,h=228;
+ svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.replaceChildren();
+ function add(tag,attribs,text){
+   const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+   for(const [k,v]of Object.entries(attribs))e.setAttribute(k,v);
+   if(text)e.textContent=text;svg.appendChild(e)
+ }
+ const ox=w/2,oy=117,scale=Math.min(w*.40,87)/Math.max(1,Math.hypot(s,b));
+ const screen=(x,y)=>[ox-y*scale,oy-x*scale];
+ const joint=screen(s*Math.cos(a),s*Math.sin(a));
+ const end=screen(s*Math.cos(a)-b*Math.sin(a),s*Math.sin(a)+b*Math.cos(a));
+ add('path',{d:'M'+ox+' 21V219 M12 '+oy+'H'+(w-12),stroke:'#c5d6dd','stroke-dasharray':'4 4'});
+ add('text',{x:ox,y:16,'text-anchor':'middle',fill:'#466271','font-size':12},'车头 +X');
+ add('text',{x:9,y:oy-8,fill:'#466271','font-size':12},'+Y');
+ add('path',{d:'M'+ox+' '+oy+' L'+joint.join(' '),stroke:'#12786d','stroke-width':5,'stroke-linecap':'round'});
+ add('path',{d:'M'+joint.join(' ')+' L'+end.join(' '),stroke:'#d47732','stroke-width':3});
+ add('circle',{cx:ox,cy:oy,r:6,fill:'#102e41'});
+ add('circle',{cx:end[0],cy:end[1],r:4,fill:'#c55e17'});
+ add('text',{x:10,y:215,fill:'#12786d','font-size':12},'齿条方向');
+ add('text',{x:w-12,y:215,fill:'#a44c12','font-size':12,'text-anchor':'end'},'夹持点');
+}
+function arm(xfit,zfit){
+ const [x,y,z,b,h,k,lo,hi,current]=['aX','aY','aZ','off','height','zero','yawLo','yawHi','current'].map(n);
+ const r=Math.hypot(x,y);
+ if(!good(r,b)||r<=Math.abs(b)){$('armplot').replaceChildren();put('aout','目标在侧偏盲区内或参数不全。',true);return}
+ const s=Math.sqrt(r*r-b*b),phi=(Math.atan2(y,x)-Math.atan2(b,s))/deg;
+ const angle=((phi+540)%360)-180;
+ draw(s,b,angle*deg);
+ let answer='回转半径 '+fmt(r)+' mm　沿齿条 '+fmt(s)+' mm\n臂相对车头 '+fmt(angle,3)+'°　夹持高度 '+fmt(z+h)+' mm';
+ let bad=false;
+ if(good(k,lo,hi,current)){
+   const m=Math.ceil((lo-angle)/360),M=Math.floor((hi-angle)/360);
+   if(m>M||lo>=hi||current-k<lo||current-k>hi){answer+='\n角度越界或当前角不在区间内';bad=true}
+   else answer+='\n达妙目标 '+fmt(k+angle+360*Math.max(m,Math.min(M,Math.round((current-k-angle)/360))),3)+'°';
+ }else answer+='\n达妙绝对角待标定';
+ answer+='\n'+predict('X',xfit,s)+'\n'+predict('Z',zfit,z+h);
+ put('aout',answer,bad||answer.includes('超出'))
+}
+function forward(xfit,zfit){
+ const at=(axis,fit)=>{
+   const c=n(axis+'now'),w=n(axis+'turns');
+   if(!fit||!good(c,w))return NaN;
+   const delta=c-fit.a+w*65536;
+   if(!Number.isInteger(c)||!Number.isInteger(w)||c<0||c>65535||delta/fit.dc<0||delta/fit.dc>1)return null;
+   return fit.first+delta*fit.scale/65536;
+ };
+ const s=at('x',xfit),h=at('z',zfit),b=n('off'),a=(n('dmnow')-n('zero'))*deg;
+ if(s===null||h===null){put('fk','读数或圈次不符合 A、B 标定区间。',true);return}
+ let msg='夹持半径 '+fmt(Math.hypot(s,b))+' mm　夹持高度 '+fmt(h)+' mm\n物料底面高度 '+fmt(h-n('height'))+' mm';
+ if(good(s,a,b)){
+   const x=s*Math.cos(a)-b*Math.sin(a),y=s*Math.sin(a)+b*Math.cos(a);
+   msg+='\n前方 X '+fmt(x)+' mm　左方 Y '+fmt(y)+' mm\n与料槽圆的径向偏差 '+fmt(Math.hypot(x+10,y-139.5)-52)+' mm';
+ }else msg+='\n等待 X 标定、读数和达妙安装零点';
+ put('fk',msg);
+}
+function aux(){
+ const a=n('disk'),g=n('grip');
+ const tray=Number.isInteger(a)&&a>=0&&a<=270?500+Math.floor(a*2000/270):null;
+ const claw=Number.isInteger(g)&&g>=0&&g<=180?2133-Math.round(g*489/90):null;
+ put('sout','PB7 料盘 '+(tray===null?'请填 0～270 整数':tray+' µs')+'\nPB6 夹爪 '+(claw===null?'请填 0～180 整数':claw+' µs'),!tray||!claw);
+ const j=n('jaw')*deg,k=n('roll')*deg,t=n('slot')*deg;
+ const span=27+2*(35.01216*Math.cos(j)+51.0855*Math.sin(j));
+ put('pout','内弧中心距 '+(span<0?'几何无效':fmt(span)+' mm')+'\n相对齿轴高度 '+fmt(35.01216*Math.sin(j)-51.0855*Math.cos(j))+' mm\n左右轮心高差 '+fmt(n('W')*Math.sin(k))+' mm\n料槽中心偏移 '+fmt(104*Math.abs(Math.sin(t/2)))+' mm',span<0);
+}
+function sweep(){
+ const scene=$('plan'),front=n('deltaYaw')*deg,tray=n('deltaTray')*deg;
+ scene.replaceChildren();
+ if(!good(front,tray)){put('clash','请填两个相对角度。');return}
+ const base=[-10,139.5],screen=p=>[247-p[1],122-p[0]],rot=([x,y],a)=>[x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a)];
+ // 各支撑在云台系 [左,前] 的截面凸包。投影为 [前,左] 后反序保持逆时针。
+ const pads=[
+   [[-32.174,36],[-32.174,32],[-6.45,23],[-2.45,23],[-2.45,36]],
+   [[9.05,-36],[38.774,-36],[38.774,-32],[13.05,-23],[9.05,-23]],
+   [[9.05,36],[9.05,23],[13.05,23],[38.774,32],[38.774,36]],
+   [[-32.174,-36],[-2.45,-36],[-2.45,-23],[-6.45,-23],[-32.174,-32]]
+ ].map(arr=>arr.reverse().map(([l,f])=>rot([f,l],front-88.78385*deg)));
+ const cups=[[-48.32161,-19.20996],[40.7848,-32.2118],[7.5368,51.42175]].map(p=>rot(p,tray).map((v,i)=>v+base[i]));
+ function add(kind,attr,t){const elem=document.createElementNS('http://www.w3.org/2000/svg',kind);for(const [k,v] of Object.entries(attr))elem.setAttribute(k,v);if(t)elem.textContent=t;scene.appendChild(elem)}
+ function circle(p,r,stroke,width,fill='none'){const [cx,cy]=screen(p);add('circle',{cx,cy,r,stroke,fill,'stroke-width':width})}
+ function gap(poly,c){
+   const range=poly.map(([x,y])=>Math.hypot(c[0]-x,c[1]-y));
+   let min=Infinity,inside=true;
+   for(let i=0;i<poly.length;i++){
+     const [x,y]=poly[i],[xx,yy]=poly[(i+1)%poly.length],u=xx-x,v=yy-y,dx=c[0]-x,dy=c[1]-y;
+     if(u*dy-v*dx<0)inside=false;
+     const t=Math.max(0,Math.min(1,(u*dx+v*dy)/(u*u+v*v)));
+     min=Math.min(min,Math.hypot(dx-t*u,dy-t*v));
+   }
+   if(inside)min=0;
+   return Math.max(0,min-29.17149,27.67149-Math.max(...range));
+ }
+ add('path',{d:'M107.5 132 L247 122',stroke:'#93aab9','stroke-dasharray':'4 4'});
+ circle(base,52,'#c4d8da',1);circle([0,0],28.5,'#98aebc',1,'#e3edf2');
+ for(const c of cups){circle(c,28.42149,'#138278',1.5);circle(c,1,'#138278',1)}
+ const dist=pads.map(p=>Math.min(...cups.map(c=>gap(p,c))));
+ pads.forEach((p,i)=>add('polygon',{points:p.map(v=>screen(v).join(',')).join(' '),stroke:dist[i]===0?'#ba2425':'#6652ad',fill:'#9981e480','stroke-width':dist[i]===0?2:1}));
+ for(const p of [base,[0,0]])circle(p,3,'#15374b',1,'#15374b');
+ add('text',{x:107.5,y:20,'text-anchor':'middle','font-size':12,fill:'#145868'},'料盘');
+ add('text',{x:247,y:20,'text-anchor':'middle','font-size':12,fill:'#15374b'},'云台');
+ add('text',{x:180,y:237,'text-anchor':'middle','font-size':12,fill:'#52697a'},'俯视 · 紫色为云台支撑');
+ const d=Math.min(...dist);put('clash',d===0?'此截面存在重叠风险':'截面最小间隔约 '+fmt(d)+' mm',d===0);
+}
+function pose(a,b){$('deltaYaw').value=a;$('deltaTray').value=b;update()}
+$('base').onclick=()=>pose(0,0);
+$('check').onclick=()=>pose(176.35560,-60);
+function update(){const xf=axis('x'),zf=axis('z');wheels();arm(xf,zf);forward(xf,zf);aux();sweep()}
+document.addEventListener('input',e=>{if(ids.includes(e.target.id)){$('tip').textContent='';update()}});
+window.addEventListener('resize',update);
+$('save').onclick=()=>{
+ const data={type:'gc-measure-v1',created:new Date().toISOString(),inputs:{},results:{}};
+ for(const id of ids)data.inputs[id]=$(id).value;
+ for(const id of ['xout','zout','dout','dcal','odo','aout','fk','sout','pout','clash'])data.results[id]=$(id).textContent;
+ const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ const link=document.createElement('a');link.href=u;link.download='整车测量-'+Date.now()+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(u),2000);$('tip').textContent='已请求下载，请保留 JSON 文件';
+};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ try{
+  const file=e.target.files[0];if(!file)return;if(file.size>100000)throw Error();
+  const data=JSON.parse(await file.text());
+  if(data.type!=='gc-measure-v1'||!data.inputs||!ids.every(k=>typeof data.inputs[k]==='string'&&data.inputs[k].length<=800))throw Error();
+  for(const id of ids)$(id).value=data.inputs[id];
+  update();$('tip').textContent='已读取测量记录';
+ }catch(err){$('tip').textContent='无法读取，请选本页导出的 JSON'}finally{e.target.value=''}
+};
+update();
+</script>
+</body></html>

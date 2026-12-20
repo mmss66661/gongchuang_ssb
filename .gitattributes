@@ -1,0 +1,8 @@
+* text=auto
+*.png binary
+*.jpg binary
+*.jpeg binary
+boards/sim/assembly.js -diff
+boards/sim/rear.js -diff
+boards/sim/wheel76.js -diff
+boards/sim/three.min.js -diff

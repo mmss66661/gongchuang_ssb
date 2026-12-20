@@ -1,0 +1,45 @@
+# CMake, Ninja and compiler output
+/build/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/compile_commands.json
+/CMakeUserPresets.json
+/HEX/
+*.o
+*.obj
+*.d
+*.elf
+*.map
+*.bin
+*.hex
+*.exe
+*.su
+*.tmp
+
+# Local IDE files, credentials and caches
+/.vscode/
+/.idea/
+/.settings/
+/.cache/
+/.clangd/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+__pycache__/
+*.py[cod]
+node_modules/
+Thumbs.db
+.DS_Store
+
+# Optional local CAD inputs and exports
+/boards/rear/*.step
+/boards/rear/*.stp
+/boards/rear/*.f3d
+
+# Local EasyEDA integration, outside the firmware project
+/.easyeda-api-skill/
+/jlc-ext-page.html
+/run-api-gateway.eext

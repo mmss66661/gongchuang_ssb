@@ -1,0 +1,382 @@
+#include "robot.h"
+#include "chassis.h"
+#include "damiao.h"
+#include "zdt_stepper.h"
+#include "hwt101.h"
+#include "protocol.h"
+#include "robot_config.h"
+#include "robot_devices.h"
+#include "arm_calibration.h"
+#include "arm_demo.h"
+#include "servo.h"
+#include "robot_uart.h"
+#include <stdio.h>
+#include <string.h>
+
+#define SLOT_COUNT 3u
+
+static char line[PROTOCOL_LINE_MAX + 1u];
+static unsigned lineLength;
+static bool discardLine, txFault;
+static bool watching;
+static uint32_t lastHostMs;
+static bool displayPending;
+static uint32_t displayId;
+
+static struct
+{
+    Command type;
+    uint32_t id;
+    uint32_t startedMs;
+    Transfer transfer;
+    OperatorStage stage;
+} active;
+
+/* 只记录已确认交接的物料。单机构 stop 不应清空已装车的物料。 */
+static struct
+{
+    uint8_t head, count;
+    uint16_t picked, placed;
+} deck;
+
+static const char *Stage(void)
+{
+    static const char *const names[] = {
+        "align_source", "lower_source", "grip", "lift_source",
+        "align_dest", "lower_dest", "release", "retract"
+    };
+    return active.type == CMD_ACTUATE ? names[active.stage] : "drive";
+}
+
+static void Send(const char *kind, const uint32_t *id, bool ok, const char *data)
+{
+    char frame[192];
+    char idField[28] = "";
+    if (id) snprintf(idField, sizeof(idField), ",\"id\":%lu", (unsigned long)*id);
+    int n = snprintf(frame, sizeof(frame),
+                     "{\"t\":\"event\",\"kind\":\"%s\"%s,\"ok\":%s,\"data\":{%s}}\n",
+                     kind, idField, ok ? "true" : "false", data);
+    if (n <= 0 || (unsigned)n >= sizeof(frame) || !RobotUart_Send(frame, (unsigned)n))
+    {
+        txFault = true;
+    }
+}
+
+static void Fail(Command type, uint32_t id, const char *stage, const char *reason)
+{
+    char data[96];
+    if (!reason || strlen(reason) > 48 || strpbrk(reason, "\"\\\n\r\t")) reason = "device_error";
+    snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\"", stage, reason);
+    Send(Protocol_Event(type), &id, false, data);
+}
+
+static bool Stop(uint32_t mech, const char *reason)
+{
+    if (ArmDemo_Active())
+    {
+        if (!mech) watching = false;
+        return ArmDemo_Stop(strcmp(reason, "stopped") == 0 ? "串口停止" : "上位机通信异常");
+    }
+    if (Calibration_Active())
+    {
+        if (!mech) watching = false;
+        return Calibration_Abort();
+    }
+    bool drive = !mech || mech == ROBOT_CHASSIS_ID;
+    bool arm = !mech || mech == ROBOT_OPERATOR_ID;
+    bool ok = true;
+    /* 0 号广播会影响同一总线的升降和伸缩轴。分机构停机时保护另一机构的事务。 */
+    if (drive && (!mech || active.type != CMD_ACTUATE) && Chassis_Stop() != HAL_OK) ok = false;
+    if (arm && Operator_Stop() != HAL_OK) ok = false;
+
+    if (active.type != CMD_UNKNOWN && (active.type == CMD_ACTUATE ? arm : drive))
+    {
+        Fail(active.type, active.id, Stage(), ok ? reason : "stop_failed");
+        active.type = CMD_UNKNOWN;
+    }
+    if (!mech) watching = false;
+    if (!ok) Send("mcu_error", NULL, false, "\"reason\":\"stop_failed\"");
+    return ok;
+}
+
+static void LinkFault(const char *reason)
+{
+    if (!watching) return;
+    Stop(0, reason);
+    char data[64];
+    snprintf(data, sizeof(data), "\"reason\":\"%s\"", reason);
+    Send("mcu_error", NULL, false, data);
+}
+
+static const char *PrepareTransfer(const Request *request)
+{
+    bool load = request->code == OP_FETCH || request->code == OP_RETRIEVE;
+    if (load && deck.count == SLOT_COUNT) return "deck_full";
+    if (!load && deck.count == 0) return "deck_empty";
+    active.transfer = (Transfer){
+        .code = request->code,
+        .x = request->x,
+        .y = request->y,
+        .baseZ = request->z,
+        .slot = load ? (deck.head + deck.count) % SLOT_COUNT : deck.head,
+        .loading = load
+    };
+    active.stage = ALIGN_SOURCE;
+    return Operator_Prepare(&active.transfer);
+}
+
+static void Dispatch(const Request *request)
+{
+    lastHostMs = HAL_GetTick();
+    watching = true;
+    const char *kind = Protocol_Event(request->type);
+    switch (request->type)
+    {
+        case CMD_PING:
+            Send(kind, &request->id, true, "");
+            return;
+        case CMD_STOP:
+        {
+            bool ok = Stop(request->mech, "stopped");
+            if (request->hasId)
+            {
+                Send(kind, &request->id, ok, ok ? "" : "\"reason\":\"stop_failed\"");
+            }
+            return;
+        }
+        case CMD_DISPLAY:
+            if (displayPending)
+            {
+                Fail(request->type, request->id, "display", "busy");
+            }
+            else if (Display_Write(request->text, deck.picked, deck.placed) != HAL_OK)
+            {
+                Fail(request->type, request->id, "display", "unsupported_text");
+            }
+            else
+            {
+                displayId = request->id;
+                displayPending = true;
+            }
+            return;
+        default:
+            break;
+    }
+
+    if (ArmDemo_Active())
+    {
+        Fail(request->type, request->id, "dispatch", "arm_demo_active");
+        return;
+    }
+    if (Calibration_Active())
+    {
+        Fail(request->type, request->id, "dispatch", "calibration_active");
+        return;
+    }
+    if (active.type != CMD_UNKNOWN)
+    {
+        Fail(request->type, request->id, "dispatch", "busy");
+        return;
+    }
+
+    const char *reason;
+    switch (request->type)
+    {
+        case CMD_MOVE:
+            reason = Chassis_BeginMove(request->x, request->y);
+            break;
+        case CMD_TURN:
+            reason = Chassis_BeginTurn(request->angle, request->speed);
+            break;
+        case CMD_ACTUATE:
+            reason = PrepareTransfer(request);
+            break;
+        default:
+            reason = "unknown_command";
+            break;
+    }
+    if (reason)
+    {
+        Fail(request->type, request->id, "prepare", reason);
+        return;
+    }
+    active.type = request->type;
+    active.id = request->id;
+    active.startedMs = lastHostMs;
+}
+
+static void HostByte(uint8_t byte)
+{
+    if (byte != '\n')
+    {
+        if (byte == 0 || lineLength == PROTOCOL_LINE_MAX) discardLine = true;
+        if (!discardLine) line[lineLength++] = (char)byte;
+        return;
+    }
+    if (!discardLine && lineLength)
+    {
+        Request request;
+        line[lineLength] = '\0';
+        if (Protocol_Parse(line, &request))
+        {
+            Dispatch(&request);
+        }
+        else if (request.hasId)
+        {
+            Fail(request.type, request.id, "parse", "invalid_request");
+        }
+    }
+    lineLength = 0;
+    discardLine = false;
+}
+
+static void PollTransfer(void)
+{
+    const char *reason = NULL;
+    HAL_StatusTypeDef status = Operator_Step(&active.transfer, active.stage, &reason);
+    if (status == HAL_BUSY) return;
+    if (status != HAL_OK)
+    {
+        Stop(ROBOT_OPERATOR_ID, reason);
+        return;
+    }
+
+    /* RELEASE 成功才更新 FIFO；即使之后收臂中断，也不重复消费槽位。 */
+    if (active.stage == RELEASE)
+    {
+        if (active.transfer.loading)
+        {
+            ++deck.count;
+            ++deck.picked;
+        }
+        else
+        {
+            deck.head = (deck.head + 1u) % SLOT_COUNT;
+            --deck.count;
+            ++deck.placed;
+        }
+        Display_SetCounts(deck.picked, deck.placed);
+    }
+    if (active.stage != RETRACT)
+    {
+        ++active.stage;
+        return;
+    }
+    char data[64];
+    snprintf(data, sizeof(data), "\"slot\":%u,\"stage\":\"%s\"",
+             (unsigned)active.transfer.slot, active.transfer.loading ? "loaded" : "placed");
+    Send(Protocol_Event(active.type), &active.id, true, data);
+    active.type = CMD_UNKNOWN;
+}
+
+static void PollAction(bool monitorBusy)
+{
+    if (active.type == CMD_UNKNOWN) return;
+    bool arm = active.type == CMD_ACTUATE;
+    uint32_t timeout = arm ? ROBOT_OPERATOR_TIMEOUT_MS : ROBOT_DRIVE_TIMEOUT_MS;
+    if (HAL_GetTick() - active.startedMs >= timeout)
+    {
+        Stop(arm ? ROBOT_OPERATOR_ID : ROBOT_CHASSIS_ID, "timeout");
+        return;
+    }
+    if (arm)
+    {
+        const char *fault = Operator_Service();
+        if (fault) Stop(ROBOT_OPERATOR_ID, fault);
+        else if (!monitorBusy) PollTransfer();
+        return;
+    }
+    if (monitorBusy) return;
+    const char *reason = NULL;
+    HAL_StatusTypeDef status = Chassis_Poll(&reason);
+    if (status == HAL_BUSY) return;
+    if (status == HAL_OK)
+    {
+        Send(Protocol_Event(active.type), &active.id, true, "");
+        active.type = CMD_UNKNOWN;
+    }
+    else
+    {
+        Stop(ROBOT_CHASSIS_ID, reason);
+    }
+}
+
+void Robot_Init(void)
+{
+    Calibration_Init();
+    HWT101_Reset();
+    RobotUart_Init();
+    DM_Init();
+    Display_Init();
+    ArmDemo_Init();
+}
+
+void Robot_Poll(void)
+{
+    RobotUart_ServiceTx();
+    if (txFault)
+    {
+        txFault = false;
+        LinkFault("tx_overflow");
+    }
+    if (watching && HAL_GetTick() - lastHostMs >= ROBOT_WATCHDOG_MS)
+    {
+        LinkFault("host_timeout");
+        if (lineLength) discardLine = true;
+    }
+    if (RobotUart_LostData(HOST_PORT))
+    {
+        discardLine = true;
+        LinkFault("host_uart");
+    }
+    if (RobotUart_LostData(IMU_PORT))
+    {
+        HWT101_Reset();
+    }
+
+    DM_Poll();
+    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving ||
+                     ArmDemo_Moving(), HAL_GetTick());
+    /* 限制单轮工作量，连续输入时也能运行看门狗和动作状态机。 */
+    uint8_t byte;
+    for (unsigned i = 0; i < 256 && RobotUart_Read(IMU_PORT, &byte); ++i)
+    {
+        HWT101_Feed(byte, HAL_GetTick());
+    }
+    for (unsigned i = 0; i < 256 && RobotUart_Read(HOST_PORT, &byte); ++i)
+    {
+        HostByte(byte);
+    }
+    bool monitorBusy = ZDT_MonitorPoll();
+    if (ArmDemo_Active())
+    {
+        ArmDemo_Poll(monitorBusy);
+        unsigned loaded = ArmDemo_View()->loaded;
+        if (loaded > deck.count)
+        {
+            deck.count = loaded;
+            deck.picked = loaded;
+            Display_SetCounts(deck.picked, deck.placed);
+        }
+    }
+    else
+    {
+        Calibration_Poll(active.type == CMD_UNKNOWN, monitorBusy);
+        if (!Calibration_Active()) PollAction(monitorBusy);
+    }
+    Servo_Poll();
+    StatusDisplay_Poll(watching, active.type, active.id, deck.count);
+    HAL_StatusTypeDef lcd = Display_Poll();
+    if (displayPending && lcd != HAL_BUSY)
+    {
+        displayPending = false;
+        if (lcd == HAL_OK)
+        {
+            Send(Protocol_Event(CMD_DISPLAY), &displayId, true, "");
+        }
+        else
+        {
+            Fail(CMD_DISPLAY, displayId, "display", "spi_transfer");
+        }
+    }
+}

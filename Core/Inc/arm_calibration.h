@@ -1,0 +1,43 @@
+#ifndef ARM_CALIBRATION_H
+#define ARM_CALIBRATION_H
+
+#include "arm_config.h"
+#include "servo.h"
+#include <stdbool.h>
+
+typedef enum
+{
+    CAL_OFF, CAL_SELECT, CAL_EXISTING, CAL_LOW, CAL_LOW_MM, CAL_HIGH, CAL_HIGH_MM,
+    CAL_REVIEW, CAL_REFERENCE, CAL_DONE, CAL_FAULT, CAL_SERVO, CAL_GRIP_CLEAR
+} CalPage;
+
+typedef struct
+{
+    CalPage page;
+    ArmAxis *axis;
+    ArmAxis candidate;
+    int64_t counts;
+    bool positionValid;
+    bool moving;
+    bool enabled;
+    bool newCalibration;
+    ServoPoint servoPoint;
+    uint16_t servoAngle;
+    bool servoPreview;
+    uint8_t pressedKeys; /* K1 对应 bit0，按下为 1 */
+    uint16_t jogRpm;
+    uint8_t faultCommand;
+    int faultData;      /* -1 表示没有匹配的回包 */
+    int32_t jogExpected; /* 故障时的有符号单步计数，0 表示没有位移诊断 */
+    int64_t jogMeasured;
+    int32_t tenthsMm;
+    const char *notice;
+} CalView;
+
+void Calibration_Init(void);
+void Calibration_Poll(bool idle, bool monitorBusy);
+bool Calibration_Active(void);
+bool Calibration_Abort(void);
+const CalView *Calibration_View(void);
+
+#endif

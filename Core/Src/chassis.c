@@ -1,0 +1,499 @@
+#include "chassis.h"
+#include "zdt_stepper.h"
+#include "hwt101.h"
+#include "robot_config.h"
+#include <math.h>
+#include <stddef.h>
+
+#define CHASSIS_DRIVER_READY_MS     500u
+#define CHASSIS_START_MS            2000u
+#define CHASSIS_PROBE_INTERVAL_MS   100u
+#define CHASSIS_MOVE_TIMEOUT_MS     3500u
+#define CHASSIS_POLL_INTERVAL_MS    20u
+#define CHASSIS_TRAVEL_TOL_COUNTS   320u
+
+typedef struct
+{
+    uint8_t address;
+    uint8_t forwardDirection;
+} WheelConfig;
+
+static const WheelConfig wheels[WHEEL_COUNT] = {
+    [LEFT_REAR]   = {1u, ZDT_MOTOR_DIR_CW},
+    [RIGHT_REAR]  = {2u, ZDT_MOTOR_DIR_CCW},
+    [LEFT_FRONT]  = {3u, ZDT_MOTOR_DIR_CW},
+    [RIGHT_FRONT] = {4u, ZDT_MOTOR_DIR_CCW}
+};
+
+typedef struct
+{
+    ChassisStage stage;
+    int32_t forwardPulses;
+    int32_t leftPulses;
+} ChassisLeg;
+
+static const ChassisLeg route[] = {
+    {CHASSIS_STAGE_FORWARD, (int32_t)CHASSIS_FORWARD_PULSES, 0},
+    {CHASSIS_STAGE_LEFT,    0, (int32_t)CHASSIS_STRAFE_PULSES},
+    {CHASSIS_STAGE_RIGHT,   0, -(int32_t)CHASSIS_STRAFE_PULSES},
+    {CHASSIS_STAGE_REVERSE, -(int32_t)CHASSIS_FORWARD_PULSES, 0}
+};
+
+volatile ChassisStage chassis_dbg_stage = CHASSIS_STAGE_WAIT;
+volatile HAL_StatusTypeDef chassis_dbg_status = HAL_OK;
+volatile uint8_t chassis_dbg_motor_id = 0u;
+volatile uint8_t chassis_dbg_motor_flags[WHEEL_COUNT] = {0};
+volatile uint8_t chassis_dbg_online_mask = 0u;
+volatile HAL_StatusTypeDef chassis_dbg_probe_status[WHEEL_COUNT] = {
+    HAL_TIMEOUT, HAL_TIMEOUT, HAL_TIMEOUT, HAL_TIMEOUT
+};
+
+static void Chassis_WaitUntil(uint32_t bootMs, uint32_t atMs)
+{
+    uint32_t elapsedMs = HAL_GetTick() - bootMs;
+    if (elapsedMs < atMs)
+    {
+        HAL_Delay(atMs - elapsedMs);
+    }
+}
+
+static HAL_StatusTypeDef Chassis_CheckLinks(uint32_t bootMs)
+{
+    const uint8_t allOnline = (1u << WHEEL_COUNT) - 1u;
+    chassis_dbg_stage = CHASSIS_STAGE_CHECK_LINK;
+
+    do
+    {
+        for (Wheel wheel = LEFT_REAR; wheel < WHEEL_COUNT; ++wheel)
+        {
+            uint8_t bit = (uint8_t)(1u << wheel);
+            if ((chassis_dbg_online_mask & bit) != 0u)
+            {
+                continue;
+            }
+
+            uint8_t flags;
+            HAL_StatusTypeDef status = ZDT_Stepper_ReadFlags(wheels[wheel].address, &flags);
+            chassis_dbg_probe_status[wheel] = status;
+            if (status == HAL_OK)
+            {
+                chassis_dbg_motor_flags[wheel] = flags;
+                chassis_dbg_online_mask |= bit;
+            }
+        }
+
+        if (chassis_dbg_online_mask == allOnline)
+        {
+            return HAL_OK;
+        }
+        HAL_Delay(CHASSIS_PROBE_INTERVAL_MS);
+    } while ((HAL_GetTick() - bootMs) < CHASSIS_START_MS);
+
+    for (Wheel wheel = LEFT_REAR; wheel < WHEEL_COUNT; ++wheel)
+    {
+        if (chassis_dbg_probe_status[wheel] != HAL_OK)
+        {
+            chassis_dbg_motor_id = wheels[wheel].address;
+            return chassis_dbg_probe_status[wheel];
+        }
+    }
+
+    return HAL_TIMEOUT;
+}
+
+static bool TravelMatches(int64_t delta, uint32_t pulses)
+{
+    int64_t travelled = delta < 0 ? -delta : delta;
+    int64_t expected = (int64_t)pulses * ZDT_POSITION_COUNTS_PER_REV / ZDT_PULSES_PER_REVOLUTION;
+    return travelled >= expected - CHASSIS_TRAVEL_TOL_COUNTS &&
+           travelled <= expected + CHASSIS_TRAVEL_TOL_COUNTS;
+}
+
+static HAL_StatusTypeDef Chassis_WaitForWheels(const int64_t startCounts[WHEEL_COUNT],
+                                             const uint32_t pulses[WHEEL_COUNT])
+{
+    uint32_t startedMs = HAL_GetTick();
+    do
+    {
+        bool allReached = true;
+        uint8_t pendingAddress = 0u;
+        for (Wheel wheel = LEFT_REAR; wheel < WHEEL_COUNT; ++wheel)
+        {
+            uint8_t flags;
+            uint8_t address = wheels[wheel].address;
+            chassis_dbg_motor_id = address;
+            HAL_StatusTypeDef status = ZDT_Stepper_ReadFlags(address, &flags);
+            if (status != HAL_OK)
+            {
+                return status;
+            }
+            chassis_dbg_motor_flags[wheel] = flags;
+            if ((flags & ZDT_STATUS_ENABLED) == 0u ||
+                (flags & ZDT_STATUS_STALL_PROTECTION) != 0u)
+            {
+                return HAL_ERROR;
+            }
+
+            if ((flags & ZDT_STATUS_AT_TARGET) != 0u)
+            {
+                int64_t currentCounts;
+                status = ZDT_Stepper_ReadPosition(address, &currentCounts);
+                if (status != HAL_OK)
+                {
+                    return status;
+                }
+                if (TravelMatches(currentCounts - startCounts[wheel], pulses[wheel]))
+                {
+                    continue;
+                }
+            }
+
+            allReached = false;
+            pendingAddress = address;
+        }
+
+        if (allReached)
+        {
+            chassis_dbg_motor_id = 0u;
+            return HAL_OK;
+        }
+        chassis_dbg_motor_id = pendingAddress;
+        HAL_Delay(CHASSIS_POLL_INTERVAL_MS);
+    } while ((HAL_GetTick() - startedMs) < CHASSIS_MOVE_TIMEOUT_MS);
+
+    return HAL_TIMEOUT;
+}
+
+static HAL_StatusTypeDef Chassis_RunLeg(const ChassisLeg *leg, uint32_t bootMs)
+{
+    int64_t startCounts[WHEEL_COUNT];
+    uint32_t pulses[WHEEL_COUNT];
+    bool firstLeg = leg->stage == CHASSIS_STAGE_FORWARD;
+    /* 演示的输入是脉冲量，平移混合矩阵同样适用。 */
+    float mixed[WHEEL_COUNT];
+    if (!Kin_WheelTravel((BodyMotion){leg->forwardPulses, leg->leftPulses, 0}, mixed))
+        return HAL_ERROR;
+
+    for (Wheel wheel = LEFT_REAR; wheel < WHEEL_COUNT; ++wheel)
+    {
+        const WheelConfig *config = &wheels[wheel];
+        chassis_dbg_motor_id = config->address;
+        HAL_StatusTypeDef status = ZDT_Stepper_ReadPosition(config->address, &startCounts[wheel]);
+        if (status != HAL_OK)
+        {
+            return status;
+        }
+
+        int32_t signedPulses = (int32_t)lroundf(mixed[wheel]);
+        uint8_t direction = config->forwardDirection;
+        if (signedPulses < 0)
+        {
+            direction ^= 1u;
+        }
+        pulses[wheel] = (uint32_t)(signedPulses < 0 ? -signedPulses : signedPulses);
+        status = ZDT_Stepper_QueueRelative(config->address, direction, CHASSIS_SPEED_RPM,
+                                           CHASSIS_ACCELERATION, pulses[wheel], firstLeg);
+        if (status != HAL_OK)
+        {
+            return status;
+        }
+    }
+
+    chassis_dbg_motor_id = 0u;
+    if (firstLeg)
+    {
+        Chassis_WaitUntil(bootMs, CHASSIS_START_MS);
+        HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, LED_ON_STATE);
+    }
+    HAL_StatusTypeDef status = ZDT_Stepper_StartSynchronized();
+    if (status != HAL_OK)
+    {
+        return status;
+    }
+    return Chassis_WaitForWheels(startCounts, pulses);
+}
+
+HAL_StatusTypeDef Chassis_RunStartupDemo(uint32_t bootMs)
+{
+    Chassis_WaitUntil(bootMs, CHASSIS_DRIVER_READY_MS);
+    chassis_dbg_status = Chassis_CheckLinks(bootMs);
+    if (chassis_dbg_status != HAL_OK)
+    {
+        return chassis_dbg_status;
+    }
+
+    chassis_dbg_stage = CHASSIS_STAGE_ENABLE;
+
+    for (Wheel wheel = LEFT_REAR; wheel < WHEEL_COUNT; ++wheel)
+    {
+        chassis_dbg_motor_id = wheels[wheel].address;
+        if ((chassis_dbg_motor_flags[wheel] & ZDT_STATUS_STALL_PROTECTION) != 0u)
+        {
+            chassis_dbg_status = HAL_ERROR;
+            return chassis_dbg_status;
+        }
+        if ((chassis_dbg_motor_flags[wheel] & ZDT_STATUS_ENABLED) != 0u)
+        {
+            continue;
+        }
+        chassis_dbg_status = ZDT_Stepper_Enable(wheels[wheel].address, true);
+        if (chassis_dbg_status != HAL_OK)
+        {
+            return chassis_dbg_status;
+        }
+    }
+
+    for (uint32_t index = 0; index < sizeof(route) / sizeof(route[0]); ++index)
+    {
+        chassis_dbg_stage = route[index].stage;
+        chassis_dbg_status = Chassis_RunLeg(&route[index], bootMs);
+        if (chassis_dbg_status != HAL_OK)
+        {
+            return chassis_dbg_status;
+        }
+    }
+
+    chassis_dbg_stage = CHASSIS_STAGE_DONE;
+    return HAL_OK;
+}
+
+/* 比赛路径。每次调用只推进一个状态，四轮均收到预装载确认后才广播同步。 */
+typedef enum
+{
+    PROBE, ENABLE_WHEEL, READ_START, QUEUE, SYNC, CHECK_FLAGS, CHECK_TRAVEL, SETTLE, COMPLETE
+} DrivePhase;
+
+static struct
+{
+    DrivePhase phase;
+    Wheel wheel;
+    int64_t start[WHEEL_COUNT];
+    int64_t delta[WHEEL_COUNT];
+    uint32_t pulses[WHEEL_COUNT];
+    uint8_t direction[WHEEL_COUNT];
+    uint16_t rpm[WHEEL_COUNT];
+    uint8_t reached;
+    bool turning;
+    float targetDeg;
+    float speedDps;
+    float previousError;
+    uint8_t corrections;
+    uint32_t settledMs;
+    uint32_t lastYawMs;
+} drive;
+
+static BodyMotion lastMotion, integrated;
+static bool haveOdometry;
+
+bool Chassis_GetOdometry(BodyMotion *last, BodyMotion *world)
+{
+    if (!haveOdometry) return false;
+    if (last) *last = lastMotion;
+    if (world) *world = integrated;
+    return true;
+}
+
+static const char *Plan(float forwardMm, float leftMm, float angleDeg)
+{
+    if (forwardMm == 0 && leftMm == 0 && angleDeg == 0)
+    {
+        drive.phase = COMPLETE;
+        return NULL;
+    }
+    float travel[WHEEL_COUNT];
+    float pulsesPerMm = ZDT_PULSES_PER_REVOLUTION * Kin_MotorRevPerMm();
+    if (!isfinite(pulsesPerMm) || pulsesPerMm <= 0)
+        return "geometry_unset";
+    if (!Kin_WheelTravel((BodyMotion){forwardMm, leftMm, angleDeg}, travel))
+        return "distance_range";
+    float rpm = CHASSIS_SPEED_RPM;
+    if (drive.turning)
+    {
+        float rates[WHEEL_COUNT], scale;
+        if (!(drive.speedDps > 0) ||
+            !Kin_WheelRpm((BodyMotion){0, 0, drive.speedDps}, rates, &scale) || scale < 1)
+            return "speed_range";
+        rpm = fabsf(rates[RIGHT_REAR]);
+        drive.previousError = fabsf(angleDeg);
+    }
+    uint32_t longest = 0;
+    for (Wheel i = LEFT_REAR; i < WHEEL_COUNT; ++i)
+    {
+        float pulses = travel[i] * pulsesPerMm;
+        if (!(fabsf(pulses) < 10000000.0f)) return "distance_range";
+        drive.direction[i] = wheels[i].forwardDirection ^ (pulses < 0);
+        drive.pulses[i] = (uint32_t)(fabsf(pulses) + 0.5f);
+        if (drive.pulses[i] > longest) longest = drive.pulses[i];
+    }
+    if (!longest) return "below_resolution";
+    /* 短程沿用原车 30 rpm。长程给预装载、加减速和反馈留出约 1.3 秒。 */
+    const float deadlineSec = ROBOT_DRIVE_TIMEOUT_MS / 1000.0f;
+    if (!drive.turning)
+    {
+        float required = longest * 60.0f / ((deadlineSec - 1.3f) * ZDT_PULSES_PER_REVOLUTION);
+        if (required > rpm) rpm = ceilf(required);
+        if (rpm > ROBOT_DRIVE_MAX_RPM) rpm = ROBOT_DRIVE_MAX_RPM;
+    }
+    if (!(rpm >= 0.5f && rpm <= ROBOT_DRIVE_MAX_RPM)) return "speed_range";
+    if (longest * 60.0f / (ZDT_PULSES_PER_REVOLUTION * (uint16_t)(rpm + 0.5f)) >= deadlineSec)
+    {
+        return "duration_range";
+    }
+    for (Wheel i = LEFT_REAR; i < WHEEL_COUNT; ++i)
+    {
+        drive.rpm[i] = (uint16_t)(rpm * drive.pulses[i] / longest + 0.5f);
+        if (!drive.rpm[i]) drive.rpm[i] = 1;
+    }
+    drive.wheel = LEFT_REAR;
+    drive.reached = 0;
+    chassis_dbg_online_mask = 0;
+    drive.phase = PROBE;
+    return NULL;
+}
+
+const char *Chassis_BeginMove(float xMeters, float yMeters)
+{
+    drive.turning = false;
+    return Plan(1000.0f * xMeters, 1000.0f * yMeters, 0);
+}
+
+const char *Chassis_BeginTurn(float degrees, float degreesPerSec)
+{
+    HWT101_Sample imu = HWT101_Read(HAL_GetTick());
+    if (!imu.yawValid) return "imu_stale";
+    drive.turning = true;
+    drive.targetDeg = imu.headingDeg + degrees;
+    drive.speedDps = degreesPerSec;
+    drive.corrections = 0;
+    return Plan(0, 0, degrees);
+}
+
+HAL_StatusTypeDef Chassis_Stop(void)
+{
+    drive.phase = COMPLETE;
+    chassis_dbg_motor_id = 0;
+    return ZDT_Stepper_Stop(0u);
+}
+
+static HAL_StatusTypeDef CheckHeading(HWT101_Sample imu, uint32_t now, const char **reason)
+{
+    /* 电机到位以后再等一帧，避免把最后一帧运动中的航向当成最终角度。 */
+    if (now - drive.settledMs < 50u || imu.yawMs == drive.lastYawMs) return HAL_BUSY;
+    float error = drive.targetDeg - imu.headingDeg;
+    if (fabsf(error) <= ROBOT_TURN_TOL_DEG) return HAL_OK;
+    if (drive.corrections >= 2 || fabsf(error) >= drive.previousError)
+    {
+        *reason = "yaw_not_converging";
+        return HAL_ERROR;
+    }
+    ++drive.corrections;
+    *reason = Plan(0, 0, error);
+    return *reason ? HAL_ERROR : HAL_BUSY;
+}
+
+HAL_StatusTypeDef Chassis_Poll(const char **reason)
+{
+    uint32_t now = HAL_GetTick();
+    HWT101_Sample imu = HWT101_Read(now);
+    if (drive.turning && !imu.yawValid)
+    {
+        *reason = "imu_stale";
+        return HAL_ERROR;
+    }
+    Wheel i = drive.wheel;
+    uint8_t address = wheels[i].address;
+    uint8_t flags;
+    int64_t counts;
+    HAL_StatusTypeDef status;
+    chassis_dbg_motor_id = address;
+    switch (drive.phase)
+    {
+        case PROBE:
+        case CHECK_FLAGS:
+            status = ZDT_PollFlags(address, &flags);
+            if (status != HAL_OK) break;
+            chassis_dbg_online_mask |= 1u << i;
+            chassis_dbg_motor_flags[i] = flags;
+            if (flags & ZDT_STATUS_STALL_PROTECTION)
+            {
+                *reason = "stall";
+                return HAL_ERROR;
+            }
+            if (drive.phase == PROBE)
+            {
+                drive.phase = (flags & ZDT_STATUS_ENABLED) ? READ_START : ENABLE_WHEEL;
+            }
+            else if (!(flags & ZDT_STATUS_ENABLED))
+            {
+                *reason = "motor_disabled";
+                return HAL_ERROR;
+            }
+            else if (flags & ZDT_STATUS_AT_TARGET)
+            {
+                drive.phase = CHECK_TRAVEL;
+            }
+            else
+            {
+                /* 轮询所有驱动器，一只轮子未到位时仍能及时发现其他轮堵转。 */
+                drive.reached &= ~(1u << i);
+                drive.wheel = (i + 1) % WHEEL_COUNT;
+            }
+            break;
+        case ENABLE_WHEEL:
+            status = ZDT_PollEnable(address);
+            if (status == HAL_OK) drive.phase = READ_START;
+            break;
+        case READ_START:
+            status = ZDT_PollPosition(address, &drive.start[i]);
+            if (status == HAL_OK) drive.phase = QUEUE;
+            break;
+        case QUEUE:
+            status = ZDT_PollQueue(address, drive.direction[i], drive.rpm[i],
+                                   CHASSIS_ACCELERATION, drive.pulses[i]);
+            if (status == HAL_OK)
+            {
+                drive.wheel = (i + 1) % WHEEL_COUNT;
+                drive.phase = drive.wheel == LEFT_REAR ? SYNC : PROBE;
+            }
+            break;
+        case SYNC:
+            status = ZDT_PollSync();
+            if (status == HAL_OK) drive.phase = CHECK_FLAGS;
+            break;
+        case CHECK_TRAVEL:
+            status = ZDT_PollPosition(address, &counts);
+            if (status != HAL_OK) break;
+            drive.phase = CHECK_FLAGS;
+            drive.wheel = (i + 1) % WHEEL_COUNT;
+            if (TravelMatches(counts - drive.start[i], drive.pulses[i]))
+            {
+                drive.delta[i] = wheels[i].forwardDirection == ZDT_MOTOR_DIR_CW
+                               ? counts - drive.start[i] : drive.start[i] - counts;
+                drive.reached |= 1u << i;
+                if (drive.reached == (1u << WHEEL_COUNT) - 1u)
+                {
+                    haveOdometry = Kin_FromCounts(drive.delta, ZDT_POSITION_COUNTS_PER_REV, &lastMotion)
+                                   && Kin_Integrate(&integrated, lastMotion);
+                    drive.phase = drive.turning ? SETTLE : COMPLETE;
+                    drive.lastYawMs = imu.yawMs;
+                    drive.settledMs = now;
+                }
+            }
+            else
+            {
+                drive.reached &= ~(1u << i);
+            }
+            break;
+        case SETTLE:
+            return CheckHeading(imu, now, reason);
+        case COMPLETE:
+            chassis_dbg_motor_id = 0;
+            return HAL_OK;
+        default:
+            *reason = "drive_state";
+            return HAL_ERROR;
+    }
+    if (status == HAL_BUSY || status == HAL_OK) return HAL_BUSY;
+    *reason = status == HAL_TIMEOUT ? "motor_timeout" : "motor_uart";
+    return status;
+}

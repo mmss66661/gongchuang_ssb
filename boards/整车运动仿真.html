@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工创小车 · 整车运动仿真</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#152e40;background:#edf1f4;font:14px/1.5 "Microsoft YaHei UI","PingFang SC",sans-serif;--accent:#087f76;--border:#d7e1e8}
+main{max-width:1600px;margin:auto;padding:0 3vw 22px}header,.row,.actions,.cam,.tabs,nav,.run,.spread{display:flex;align-items:center}
+header,.spread{justify-content:space-between}header{padding:19px 0 14px;gap:10px}h1,h2,p{margin:0}h1{font-size:22px;letter-spacing:.01em}
+.logo{width:38px;height:38px;background:#123849;border-radius:10px;display:grid;place-items:center;color:#a5f5d6}
+.row{gap:11px}header small{font:12px Consolas;color:#4c687a}header a{color:#146a68;text-decoration:none;font-size:13px}
+.badge{font-size:12px;color:#006e61;padding:5px 10px;background:#daf2e9;border:1px solid #c4e6df;border-radius:20px;white-space:nowrap}
+button,select{font:inherit;background:white;border-radius:7px;color:#264559;border:1px solid #d5dfe4;cursor:pointer;padding:7px 13px;white-space:nowrap}
+button:hover,select:hover{background:#e4f2ef;color:#095f58}button:focus-visible,select:focus-visible{outline:2px solid #28bc9b}
+button[aria-pressed=true],.primary{background:#0d776c;color:#fff;border-color:#0d776c}
+.primary:hover{background:#096457;color:white}.primary{min-width:92px;font-weight:bold}button:disabled{opacity:.4;cursor:default}
+.tabs{gap:6px;flex-wrap:wrap;padding-bottom:13px}.tabs button{padding:8px 18px;border-color:transparent;background:transparent;font-weight:600}
+.tabs button[aria-pressed=true]{background:#183a4c;color:white}.tabs button:hover:not([aria-pressed=true]){background:#dce6eb}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 328px;gap:14px;align-items:stretch}
+.viewer,aside,details{border:1px solid var(--border);border-radius:15px;background:white;overflow:hidden}
+.viewer{display:flex;flex-direction:column;min-width:0}
+#scene{position:relative;min-height:400px;height:clamp(410px,calc(100vh - 330px),800px);flex:1 0 auto;background:linear-gradient(#f9fbfc,#e7eef2)}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+.cam{position:absolute;top:14px;left:15px;right:15px;justify-content:space-between;pointer-events:none;gap:4px}
+.cam nav,.cam label{pointer-events:auto;box-shadow:0 1px 5px #132d3f10;background:#fffffff2;padding:3px;border-radius:9px}
+.cam label{font-size:12px;padding:7px 10px}.cam nav button{font-size:12px;padding:6px 10px;border:0;background:none}
+.cam nav button[aria-pressed=true]{background:#dceded;color:#006b5e}
+#sceneTip,#axes{position:absolute;pointer-events:none;bottom:13px;color:#4d6475;font-size:12px;padding:4px 8px;background:#f8fbfccc;border-radius:4px}
+#sceneTip{right:14px}#axes{left:14px}#notice{position:absolute;display:grid;place-items:center;inset:0;color:#15655f;background:#edf5f7;z-index:3;padding:24px}
+#notice[hidden],[hidden]{display:none!important}
+.transport{padding:14px 19px 16px;border-top:1px solid var(--border)}
+#stage{font-size:16px;font-weight:700}#order{font:600 12px Consolas;color:#138274;letter-spacing:.06em}
+#timer,.mono{font-family:Consolas,monospace;font-variant-numeric:tabular-nums}#timer{color:#486072;font-size:13px}
+.run{gap:7px;flex-wrap:wrap}#rate{margin-left:auto}input{accent-color:#087f76}input[type=range]{cursor:pointer}
+.track{position:relative;height:30px;margin:4px 0 9px}
+#segments{display:flex;height:5px;gap:2px;position:absolute;inset:12px 7px 0}
+#segments i{background:#dde7ed;border-radius:2px}#segments .done{background:#1c9482}#segments .live{background:#69c5b2}
+#seek{appearance:none;-webkit-appearance:none;position:absolute;width:100%;height:100%;margin:0;background:transparent}
+#seek::-webkit-slider-thumb{appearance:none;background:#087f76;height:16px;width:16px;border-radius:50%;border:2px solid white;box-shadow:0 0 0 1px #145c51}
+#seek::-moz-range-thumb{background:#087f76;border:2px solid white}
+aside{padding:19px;display:flex;flex-direction:column;gap:14px}
+h2{font-size:16px}.muted{color:#587080;font-size:12px}
+#readouts{display:grid;gap:11px}
+.read{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px 10px}
+.read output{font:600 19px Consolas;color:#183a4c}
+.read small{font:12px Consolas;color:#617583;margin-left:4px}
+.read input{margin:2px 0;width:100%;height:8px;grid-column:1/-1}
+.read input:disabled{opacity:.65}
+#status{padding:12px;border:1px solid #c4e6df;border-radius:8px;background:#eef9f6;color:#10665b}
+#status.warn{background:#fff5e3;color:#894d03;border-color:#f2dbb6}
+#status.danger{background:#fff0e9;color:#a7391c;border-color:#f0c5b8}
+#statusText{font-size:12px;line-height:1.7;margin-top:4px}
+#nums{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#nums>div{border-radius:8px;background:#f0f5f7;padding:8px 10px;color:#587080;font-size:12px}
+#nums strong{display:block;font:600 17px/1.55 Consolas,"Microsoft YaHei UI",sans-serif;color:#16394c}
+#hint{font-size:12px;color:#536b7a;line-height:1.65}#foot{padding-top:11px;border-top:1px solid var(--border);margin-top:auto}
+#foot .spread{gap:6px;flex-wrap:wrap}
+.jump{display:flex;gap:6px;margin-top:10px}.jump button{font-size:12px;flex:1;padding:7px 4px}#review{color:#975100;background:#fff6e6;border-color:#eed2a8}details{margin-top:13px;padding:12px 18px;color:#3b5363;font-size:13px;line-height:1.7}
+summary{cursor:pointer;color:#35556a;font-weight:600}details p{margin-top:9px}summary a{float:right}
+@media(max-height:810px) and (min-width:951px){header{padding:10px 0}.tabs{padding-bottom:9px}aside{padding:14px;gap:9px}#readouts{gap:8px}.transport{padding:10px 15px}.track{margin:0 0 4px}#scene{min-height:372px;height:calc(100vh - 282px)}}
+@media(max-width:950px){.layout{grid-template-columns:1fr}#scene{height:56vh;min-height:380px}.tabs{gap:4px}.tabs button{padding:8px 10px}#readouts{grid-template-columns:1fr 1fr;gap:12px 22px}#nums{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:600px){header{padding:12px 0}header a,header small,#axes{display:none}h1{font-size:18px}.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:2px}.tabs button{font-size:13px;padding:8px 3px}#scene{height:47vh;min-height:320px}.cam{top:8px;left:8px;right:8px}.cam nav button{padding:6px 7px}.cam label{padding:5px}.transport{padding:11px}.run{gap:5px}.run button,select{padding:7px 9px;font-size:13px}.primary{min-width:70px}#stage{font-size:14px}#order{display:none}#nums{grid-template-columns:1fr 1fr}#readouts{grid-template-columns:1fr}aside{padding:15px}#timer{font-size:12px}#sceneTip{font-size:11px;bottom:8px;right:8px}}
+#layers{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px}
+#layers label{display:flex;align-items:center;gap:4px;cursor:pointer;padding:5px;border:1px solid var(--border);border-radius:5px}
+#layers label:has(input:checked){color:#0d6760;background:#eff8f6;border-color:#d9ece8}
+#layers input{margin:0 2px}
+#cadFiles a{color:#096a62;font-weight:bold;text-decoration:none;font-size:13px}
+@media(max-width:600px){.tabs{grid-template-columns:repeat(3,1fr)}}
+</style></head>
+<body><main>
+<header><div class="row"><div class="logo"><svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 22l12 6 12-6-12-6zM4 22v-4l8-4M28 22v-4l-8-4M13 19V6h5v13M18 8h10v4H18M24 12v3"/></svg></div>
+<div><h1>整车运动仿真</h1><small>工创小车　/　Fusion 装配网格　·　F103 / F407</small></div></div><div class="row"><a href="整车解算台.html" target="_blank">打开解算台 ↗</a><span class="badge">●　离线演示</span></div></header>
+<nav class="tabs" aria-label="仿真场景"><button data-mode="one">单件抓放</button><button data-mode="three">三槽装料</button><button data-mode="drive">麦轮行驶</button><button data-mode="mount">料盘安装</button><button data-mode="rear">车尾总成</button><button data-mode="wheel">麦轮轴接</button></nav>
+<div class="layout">
+<section class="viewer">
+<div id="scene">
+<canvas id="model" aria-label="可旋转观察的整车模型"></canvas>
+<div class="cam"><nav aria-label="相机"><button data-camera="iso">立体</button><button data-camera="top">俯视</button><button data-camera="side">侧视</button><button data-camera="close">近看</button></nav>
+<label hidden><input type="checkbox" id="showTray" checked> 显示料盘</label><label><input type="checkbox" id="path" checked> <span id="pathLabel">轨迹</span></label></div>
+<div id="axes">每格 50 mm</div><div id="sceneTip">拖动旋转 · 滚轮缩放 · 右键平移</div>
+<div id="notice">正在载入总装网格…</div>
+</div>
+<div class="transport">
+<div class="spread"><div class="row"><span id="order"></span><span id="stage"></span></div><span id="timer"></span></div>
+<div class="track"><div id="segments"></div><input type="range" id="seek" min="0" max="1" step=".001" value="0" aria-label="回放进度"></div>
+<div class="run"><button class="primary" id="play">▶　播放</button><button id="prev">上一步</button><button id="next">下一步</button><button id="reset">复位</button>
+<select id="rate" aria-label="回放倍速"><option value=".25">0.25 倍</option><option value=".5">0.5 倍</option><option value="1" selected>1 倍</option><option value="2">2 倍</option><option value="4">4 倍</option></select></div>
+</div></section>
+<aside><div class="spread"><h2 id="panelTitle">关节读数</h2><span class="muted" id="tag">0x31 · 单圈</span></div>
+<div id="readouts"></div>
+<div id="layers" hidden></div>
+<div id="cadFiles" class="spread" hidden><a id="stepLink" download>下载 STEP ↓</a><a id="renderLink" target="_blank" rel="noopener">查看渲染图 ↗</a></div>
+<div id="nums"></div>
+<div id="status" class="warn"><strong id="statusHead"></strong><p id="statusText"></p></div>
+<div id="foot"><p id="hint"></p><div class="jump"><button id="go">跳到取料最低点</button><button id="review">查看料盘安装</button></div></div>
+</aside>
+</div>
+<details><summary>模型依据、演示假设与适用范围</summary>
+<p><b>离线运动学。</b> 用 Fusion《整车》可见实体重建刚体运动，未接入主控。静态总装没有装配关节，保留主要机械结构，简化电路和紧固件。三角网格不会反映皮带变形、导轨间隙、夹持力、失步、惯性、负载和线束。各阶段时长用于展示，不代表实际节拍。</p>
+<p><b>抓放。</b> 从旧示教归位完成姿态开始，X 57923、Z 36145、达妙 −180°、第一槽 2500 µs、夹爪 1644 µs。用同圈差值按 X −122.522 mm/转、Z +80 mm/转换算。未测量安装零角和实车毫米基准，暂将第一槽对到模型中离云台最远的杯位，由放料点反推出达妙朝前约 −205.17°、齿条投影约 190.65 mm。物料底面取杯底，爪轴高度暂比底面高 107.5 mm。取料台高度随旧示教点推算。禁止将推算值当作实机标定。</p>
+<p><b>夹爪与料盘。</b> 夹爪 1644 µs 采用模型姿态，2133 µs 时爪指各内转约 39.3°，假设夹紧后物料随动。三槽演示假设下一件在原处补入。按实测 2500、1640、774 µs 分别对位，动画盘体两次各转约 120°，忽略装配偏差。手动拖动关节仅查看姿态，不推断物料接触，继续播放将回到原轨迹。</p>
+<p><b>车尾总成。</b> 按尾部实物照片估算各模块位置，模型以原碳板后缘为基准。线束只表示走向，分解时隐藏。屏幕、配电板、电池、接插件和固定方式未逐项测量，不能直接作为加工图或电气图。</p>
+<p><b>麦轮。</b> 采用所给 REV-45-1655 的轮片与滚子，按照片重建圆孔轮毂、四颗正面螺钉、两颗径向锁紧螺钉与单侧削平电机轴。孔径与配合为演示值。四轮按 X 型镜像安装，名义外径 76 mm、轮距 160 mm、轴距 205 mm，按 3200 脉冲/转、45° 滚子、理想无滑动计算，不模拟滚子自转及摆桥受力。车体前向为 +X，左向为 +Y，逆时针为正。轮子旋向待核对。</p>
+<p><b>料盘安装。</b> 机身穿过碳板开孔，安装耳落在碳板上表面。舵机输出轴朝上，圆舵盘直接连接料盘。外壳沿用装配中的近似件，紧固件为示意。依照网格，耳片下表面由 Y=72.32 移至板面 Y=80.32 mm，整个舵机、圆舵盘与料盘一起抬高约 8 mm。此修正只对齐仿真几何，没有更改实机 Z 读数。</p>
+<p><b>支撑间隔。</b> 按实车去掉多余的橙色支架。显示的是四个保留的紫色支撑在模型 Y=106.5 mm 处的网格截线与三只杯壁圆环之间的最小间隔，未做整车碰撞检测。旧取料 Z=6577 与后报下限 34500 冲突，回放保留提示。</p>
+</details>
+</main><script src="sim/three.min.js"></script><script src="sim/assembly.js"></script><script src="sim/rear.js"></script><script src="sim/wheel76.js"></script><script src="sim/motion.js"></script><script src="sim/viewer.js"></script>
+</body></html>

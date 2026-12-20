@@ -1,0 +1,329 @@
+#include "robot_devices.h"
+#include "arm_config.h"
+#include "arm_encoder.h"
+#include "arm_travel.h"
+#include "kinematics.h"
+#include "damiao.h"
+#include "servo.h"
+#include "calibration_store.h"
+#include "zdt_stepper.h"
+
+#define DEG_TO_RAD 0.01745329252f
+#define RAD_TO_DEG 57.29577951f
+
+typedef struct
+{
+    float radiusMm;
+    float heightMm;
+    float yawDeg;
+    float motorRad;
+} ArmPose;
+
+typedef enum
+{
+    CHECK_AXIS, READ_AXIS, ENABLE_AXIS, COMMAND_AXIS, WAIT_AXIS, VERIFY_AXIS
+} AxisPhase;
+
+static struct
+{
+    ArmPose source, dest;
+    bool active, yawEnabled, targetSent, servoWaiting;
+    float yawTarget;
+    uint32_t lastCommandMs, enableMs, lastSequence;
+    unsigned stableFrames, step;
+    AxisPhase phase;
+} arm;
+
+static bool InRange(float value, float min, float max)
+{
+    return isfinite(value) && value >= min && value <= max;
+}
+
+static bool AxisCalibrated(const ArmAxis *axis)
+{
+    return isfinite(axis->mmPerRev) && axis->mmPerRev * ArmEndCounts(axis->address) > 0 &&
+           isfinite(axis->zeroMm) &&
+           isfinite(axis->minMm) && isfinite(axis->maxMm) && axis->minMm < axis->maxMm &&
+           axis->rpm > 0;
+}
+
+/* 先检查毫米坐标换出的编码器目标。超程的任务不允许靠截短目标来执行。
+ * 合法端点换算成整数脉冲后还要向内取整，以免四舍五入越界。 */
+static bool AxisPulses(const ArmAxis *axis, float mm, int32_t *result)
+{
+    KinScale scale = {axis->mmPerRev, axis->zeroMm};
+    float counts = Kin_AxisCounts(scale, ArmMotorCoordinate(axis->address, mm),
+                                  ZDT_POSITION_COUNTS_PER_REV);
+    return ArmEncoder_Pulses(axis->address, counts, result);
+}
+
+static bool Solve(ArmPoint point, ArmPose *pose, float previousDeg, float maxRad)
+{
+    KinJoints q;
+    if (!Kin_ArmInverse((KinPoint){point.xMm, point.yMm, point.baseZmm},
+                        GEO_TIP_SIDE_MM, ARM_GRIP_OFFSET_MM, &q)) return false;
+    /* 同时约束机械回转范围和驱动器 PMAX，目标角允许跨 atan2 的正负 180 度。 */
+    float a = (-maxRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
+    float b = ( maxRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
+    float lo = fmaxf(ARM_YAW_MIN_DEG, fminf(a,b));
+    float hi = fminf(ARM_YAW_MAX_DEG, fmaxf(a,b));
+    if (!Kin_AngleBranch(q.yawDeg, previousDeg, lo, hi, &pose->yawDeg)) return false;
+    pose->radiusMm = hypotf(point.xMm, point.yMm);
+    pose->heightMm = q.heightMm;
+    pose->motorRad = (ARM_YAW_ZERO_DEG + pose->yawDeg * ARM_YAW_RATIO) * DEG_TO_RAD;
+    return pose->radiusMm > 0 &&
+           InRange(pose->radiusMm, reach.minMm, reach.maxMm) &&
+           InRange(pose->heightMm, lift.minMm, ARM_CLEAR_Z_MM) &&
+           AxisPulses(&reach, pose->radiusMm, NULL) &&
+           AxisPulses(&lift, pose->heightMm, NULL) &&
+           InRange(pose->yawDeg, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG) &&
+           InRange(pose->motorRad, -maxRad, maxRad);
+}
+
+bool Operator_Calibrated(void)
+{
+    if (!AxisCalibrated(&lift) || !AxisCalibrated(&reach) ||
+        !isfinite(ARM_YAW_MIN_DEG) || !isfinite(ARM_YAW_MAX_DEG) ||
+        !(ARM_YAW_MIN_DEG < ARM_YAW_MAX_DEG) || !isfinite(ARM_YAW_ZERO_DEG) ||
+        !isfinite(ARM_YAW_RATIO) || ARM_YAW_RATIO == 0 || !isfinite(ARM_GRIP_OFFSET_MM) ||
+        !InRange(ARM_CLEAR_Z_MM, lift.minMm, lift.maxMm) ||
+        !InRange(ARM_PARK_RADIUS_MM, reach.minMm, reach.maxMm))
+        return false;
+    return true;
+}
+
+const char *Operator_Prepare(const Transfer *job)
+{
+    if (!Operator_Calibrated()) return "arm_uncalibrated";
+    if (job->slot > TRAY_THIRD - TRAY_FIRST) return "invalid_slot";
+    if (!CalibrationStore_GripReady()) return "gripper_uncalibrated";
+    for (unsigned i = TRAY_FIRST; i <= TRAY_THIRD; ++i)
+    {
+        uint16_t angle = CalibrationStore_GetAngle((ServoPoint)i);
+        if (!Servo_InRange(SERVO_TRAY, angle)) return "tray_uncalibrated";
+        for (unsigned j = TRAY_FIRST; j < i; ++j)
+            if (angle == CalibrationStore_GetAngle((ServoPoint)j)) return "tray_duplicate";
+    }
+    DmFeedback dm = DM_Read();
+    if (!dm.angleValid) return "yaw_no_feedback";
+    if (!dm.positionMode) return "yaw_mode";
+    if (dm.state > 1) return "yaw_fault";
+    float current = (dm.positionRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
+    if (!InRange(current, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG)) return "yaw_out_of_range";
+
+    ArmPoint external = {job->x * 1000.0f, job->y * 1000.0f, job->baseZ * 1000.0f};
+    ArmPoint slot = trayPoint;
+    if (!AxisPulses(&lift, ARM_CLEAR_Z_MM, NULL) ||
+        !AxisPulses(&reach, ARM_PARK_RADIUS_MM, NULL) ||
+        !Solve(job->loading ? external : slot, &arm.source, current, dm.maxRad) ||
+        !Solve(job->loading ? slot : external, &arm.dest, arm.source.yawDeg, dm.maxRad))
+        return "target_out_of_range";
+    arm.active = true;
+    arm.servoWaiting = false;
+    arm.phase = CHECK_AXIS;
+    arm.step = 0;
+    return NULL;
+}
+
+static HAL_StatusTypeDef Fail(const char **reason, const char *message)
+{
+    *reason = message;
+    return HAL_ERROR;
+}
+
+/* 到位标志可能仍属于上一条指令，必须复读实际位置。 */
+static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char **reason)
+{
+    uint8_t flags;
+    int64_t counts;
+    HAL_StatusTypeDef status;
+    switch (arm.phase)
+    {
+        case CHECK_AXIS:
+        case WAIT_AXIS:
+            status = ZDT_PollFlags(axis->address, &flags);
+            if (status != HAL_OK) break;
+            if (flags & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION))
+                return Fail(reason, "axis_stall");
+            if (arm.phase == CHECK_AXIS)
+            {
+                if (!(flags & ZDT_STATUS_ENABLED)) arm.phase = ENABLE_AXIS;
+                else arm.phase = READ_AXIS;
+            }
+            else if (!(flags & ZDT_STATUS_ENABLED)) return Fail(reason, "axis_disabled");
+            else if (flags & ZDT_STATUS_AT_TARGET) arm.phase = VERIFY_AXIS;
+            break;
+        case ENABLE_AXIS:
+            status = ZDT_PollEnable(axis->address);
+            if (status == HAL_OK) arm.phase = READ_AXIS;
+            break;
+        case READ_AXIS:
+        case VERIFY_AXIS:
+        {
+            status = ZDT_PollPosition(axis->address, &counts);
+            if (status != HAL_OK) break;
+            KinScale scale = {axis->mmPerRev, axis->zeroMm};
+            float motorMm = Kin_AxisMm(scale, counts, ZDT_POSITION_COUNTS_PER_REV);
+            float measured = ArmMeasuredCoordinate(axis->address, motorMm);
+            if (!InRange(measured, axis->minMm - ARM_AXIS_TOL_MM, axis->maxMm + ARM_AXIS_TOL_MM))
+                return Fail(reason, "axis_out_of_range");
+            if (fabsf(measured - target) <= ARM_AXIS_TOL_MM)
+            {
+                arm.phase = CHECK_AXIS;
+                return HAL_OK;
+            }
+            arm.phase = arm.phase == READ_AXIS ? COMMAND_AXIS : WAIT_AXIS;
+            break;
+        }
+        case COMMAND_AXIS:
+        {
+            int32_t pulses;
+            if (!AxisPulses(axis, target, &pulses)) return Fail(reason, "target_out_of_range");
+            status = ZDT_PollAbsolute(axis->address, pulses, axis->rpm,
+                                      ARM_AXIS_ACCELERATION);
+            if (status == HAL_OK) arm.phase = WAIT_AXIS;
+            break;
+        }
+        default:
+            return Fail(reason, "axis_state");
+    }
+    if (status == HAL_OK || status == HAL_BUSY) return HAL_BUSY;
+    return Fail(reason, status == HAL_TIMEOUT ? "axis_timeout" : "axis_uart");
+}
+
+/* 机械臂在升降和夹持过程中也要刷新已发出的角度，独立于串口轮询。 */
+const char *Operator_Service(void)
+{
+    if (!arm.active) return NULL;
+    if (!isfinite(lift.zeroMm) || !isfinite(reach.zeroMm)) return "axis_reference_lost";
+    DmFeedback dm = DM_Read();
+    if (!dm.angleValid || !dm.positionMode || dm.state > 1) return "yaw_feedback";
+    if (!arm.yawEnabled) return NULL;
+    uint32_t now = HAL_GetTick();
+    if (!dm.state)
+    {
+        if (arm.targetSent || now - arm.enableMs >= 300u) return "yaw_disabled";
+        return NULL;
+    }
+    if (arm.targetSent && now - arm.lastCommandMs >= 10u)
+    {
+        if (!DM_Position(arm.yawTarget, ARM_YAW_SPEED_DPS * DEG_TO_RAD * fabsf(ARM_YAW_RATIO)))
+            return "yaw_send";
+        arm.lastCommandMs = now;
+    }
+    return NULL;
+}
+
+static HAL_StatusTypeDef TurnTo(float target, const char **reason)
+{
+    if (!arm.yawEnabled)
+    {
+        if (!DM_Enable()) return Fail(reason, "yaw_enable");
+        arm.yawEnabled = true;
+        arm.enableMs = HAL_GetTick();
+        return HAL_BUSY;
+    }
+    DmFeedback dm = DM_Read();
+    if (dm.state != 1) return HAL_BUSY;
+    if (!arm.targetSent || arm.yawTarget != target)
+    {
+        if (!DM_Position(target, ARM_YAW_SPEED_DPS * DEG_TO_RAD * fabsf(ARM_YAW_RATIO)))
+            return Fail(reason, "yaw_send");
+        arm.targetSent = true;
+        arm.yawTarget = target;
+        arm.lastCommandMs = HAL_GetTick();
+        arm.stableFrames = 0;
+        arm.lastSequence = dm.sequence;
+    }
+    if (dm.sequence == arm.lastSequence) return HAL_BUSY;
+    arm.lastSequence = dm.sequence;
+    float error = fabsf(dm.positionRad - target) * RAD_TO_DEG / fabsf(ARM_YAW_RATIO);
+    arm.stableFrames = error <= ARM_YAW_TOL_DEG ? arm.stableFrames + 1 : 0;
+    return arm.stableFrames >= 3 ? HAL_OK : HAL_BUSY;
+}
+
+static HAL_StatusTypeDef MoveServo(ServoPoint point, const char **reason)
+{
+    ServoId id = Servo_ForPoint(point);
+    if (!arm.servoWaiting)
+    {
+        if (Servo_Move(id, CalibrationStore_GetAngle(point)) != HAL_OK)
+            return Fail(reason, id == SERVO_TRAY ? "tray_pwm" : "gripper_pwm");
+        arm.servoWaiting = true;
+    }
+    if (Servo_Busy(id)) return HAL_BUSY;
+    arm.servoWaiting = false;
+    return HAL_OK;
+}
+
+static HAL_StatusTypeDef Align(const Transfer *job, bool source, const char **reason)
+{
+    const ArmPose *pose = source ? &arm.source : &arm.dest;
+    HAL_StatusTypeDef status;
+    switch (arm.step)
+    {
+        case 0: status = AxisMove(&lift, ARM_CLEAR_Z_MM, reason); break;
+        case 1: status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason); break;
+        /* 装车先选空槽，卸车先选队头。仅在抬升并收臂后转一次，不带料换槽。 */
+        case 2: status = source ? MoveServo((ServoPoint)(TRAY_FIRST + job->slot), reason)
+                                : HAL_OK; break;
+        case 3: status = TurnTo(pose->motorRad, reason); break;
+        case 4: status = AxisMove(&reach, pose->radiusMm, reason); break;
+        case 5: status = MoveServo(job->loading ? GRIP_OPEN : GRIP_PARTIAL, reason); break;
+        default: return Fail(reason, "align_state");
+    }
+    if (status != HAL_OK) return status;
+    if (++arm.step < (source ? 6u : 5u)) return HAL_BUSY;
+    arm.step = 0;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef Operator_Step(const Transfer *job, OperatorStage stage, const char **reason)
+{
+    if (!arm.active) return Fail(reason, "arm_not_ready");
+    switch (stage)
+    {
+        case ALIGN_SOURCE: return Align(job, true, reason);
+        case LOWER_SOURCE: return AxisMove(&lift, arm.source.heightMm, reason);
+        case GRIP: return MoveServo(GRIP_CLOSE, reason);
+        case LIFT_SOURCE: return AxisMove(&lift, ARM_CLEAR_Z_MM, reason);
+        case ALIGN_DEST: return Align(job, false, reason);
+        case LOWER_DEST: return AxisMove(&lift, arm.dest.heightMm, reason);
+        case RELEASE: return MoveServo(job->loading ? GRIP_PARTIAL : GRIP_OPEN, reason);
+        case RETRACT:
+        {
+            HAL_StatusTypeDef status;
+            if (arm.step == 0) status = AxisMove(&lift, ARM_CLEAR_Z_MM, reason);
+            else if (arm.step == 1) status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason);
+            else status = MoveServo(GRIP_OPEN, reason);
+            if (status != HAL_OK) return status;
+            if (++arm.step < (job->loading ? 3u : 2u)) return HAL_BUSY;
+            if (!DM_Stop()) return Fail(reason, "yaw_stop");
+            arm.active = false;
+            arm.yawEnabled = false;
+            arm.targetSent = false;
+            return HAL_OK;
+        }
+        default: return Fail(reason, "operator_stage");
+    }
+}
+
+HAL_StatusTypeDef Operator_Stop(void)
+{
+    Servo_Hold();
+    bool ok = DM_Stop();
+    if (arm.active)
+    {
+        if (ZDT_Stepper_Stop(lift.address) != HAL_OK) ok = false;
+        if (ZDT_Stepper_Stop(reach.address) != HAL_OK) ok = false;
+    }
+    /* 停止后保持夹爪当前 PWM 和升降电机的保持力。 */
+    arm.active = false;
+    arm.yawEnabled = false;
+    arm.targetSent = false;
+    arm.servoWaiting = false;
+    arm.phase = CHECK_AXIS;
+    arm.step = 0;
+    return ok ? HAL_OK : HAL_ERROR;
+}
+

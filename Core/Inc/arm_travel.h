@@ -27,6 +27,13 @@ static inline bool ArmPhaseAllowed(uint8_t id, int32_t phase)
     return false;
 }
 
+static inline bool CameraPoseAllowed(CameraPose pose)
+{
+    return ArmPhaseAllowed(ROBOT_X_ID, pose.x) && ArmPhaseAllowed(ROBOT_Z_ID, pose.z) &&
+           pose.z >= ARM_CAMERA_MIN_Z && isfinite(pose.yawDeg) &&
+           pose.yawDeg >= ARM_CAMERA_YAW_MIN && pose.yawDeg <= ARM_CAMERA_YAW_MAX;
+}
+
 /* 以下行程只供原有运动控制使用，前提是 Z 最低、X 全收时驱动器坐标为 0。
  * 小屏显示的 31 单圈原值不依赖这些端点，不能用来判定 Z 的圈数。
  * 正转使计数增加，故 X 伸出对应负数。与夹持点的毫米坐标独立。 */

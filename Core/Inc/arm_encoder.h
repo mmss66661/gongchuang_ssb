@@ -9,6 +9,7 @@
 void ArmEncoder_Init(void);
 HAL_StatusTypeDef ArmEncoder_Poll(uint8_t id);
 bool ArmEncoder_Get(uint8_t id, uint16_t *phase);
+bool ArmEncoder_Sample(uint8_t id, uint16_t *phase, uint32_t *updatedMs);
 
 /* 自动取放使用独立的机械行程坐标，不以单圈原值换算目标脉冲。 */
 bool ArmEncoder_Pulses(uint8_t id, float counts, int32_t *pulses);

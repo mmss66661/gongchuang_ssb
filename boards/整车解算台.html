@@ -87,7 +87,7 @@ function fields(block,spec){
 }
 fields('xfields',[['xa','A 收回读数',null,'63894'],['xb','B 伸出读数',null,'578'],['xw','跨圈次数',0],['xp','A 半径 mm'],['xq','B 半径 mm']]);
 fields('zfields',[['za','A 低位读数',null,'34500'],['zb','B 高位读数',null,'65000'],['zw','跨圈次数',0],['zp','A 高度 mm'],['zq','B 高度 mm']]);
-fields('drive',[['D','轮径 mm',76],['W','左右轮距 mm',160],['L','前后轴距 mm',205],['ratio','电机转数 / 轮转',1],['micro','电机脉冲 / 转',3200],['ky','侧移增益',1],['kt','转向增益',1],['maxrpm','电机上限 RPM',60]]);
+fields('drive',[['D','轮径 mm',76],['W','左右轮距 mm',160],['L','前后轴距 mm',205],['ratio','电机转数 / 轮转',1],['micro','电机脉冲 / 转',3200],['ky','侧移增益',1],['kt','转向增益',1],['maxrpm','平移上限 RPM',74]]);
 fields('travel',[['f','前进 mm',1000],['l','左移 mm',0],['turn','转向 °',0]]);
 fields('ticks',[['c1','左后 ID 1'],['c2','右后 ID 2'],['c3','左前 ID 3'],['c4','右前 ID 4']]);
 fields('tune',[['f0','直行指令 mm',1000],['f1','直行实测 mm'],['l0','横移指令 mm',500],['l1','横移实测 mm'],['t0','转向指令 °',90],['t1','转向实测 °']]);
@@ -148,7 +148,7 @@ function wheels(){
    cell.appendChild(num);cell.append(u===0?'静止':(u>0?'CW':'CCW')+'　'+fmt(Math.abs(v))+' mm');$('motors').appendChild(cell);
  }
  const needed=Math.max(...values.map(Math.abs))*r/(Math.PI*d);
- const top=n('maxrpm');
+ const top=a===0?n('maxrpm'):Math.min(60,n('maxrpm'));
  put('dout','每毫米 '+fmt(m,5)+' 脉冲　转向系数 '+fmt(k,1)+' mm\n理想最短时间 '+fmt(top>0?needed*60/top:NaN)+' s，未含加减速与通信');
  const [xf,xr,yf,yr,tf,tr]=['f0','f1','l0','l1','t0','t1'].map(n);
  const valid=(a,b)=>good(a,b)&&a*b>0,dr=valid(xf,xr)?xr/xf:NaN;

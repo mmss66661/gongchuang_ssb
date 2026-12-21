@@ -286,7 +286,7 @@ bool Protocol_Parse(char *line, Request *req)
             req->y = f[PY].number;
             req->z = f[PZ].number;
             return f[MECH].isInteger && req->mech == ROBOT_OPERATOR_ID &&
-                   f[CODE].isInteger && req->code >= OP_FETCH && req->code <= OP_STACK &&
+                   f[CODE].isInteger && req->code >= OP_FETCH && req->code <= OP_MOVE &&
                    f[PX].isNumber && f[PY].isNumber && f[PZ].isNumber;
         case CMD_DISPLAY:
             req->text = f[TEXT].string;

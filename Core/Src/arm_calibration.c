@@ -3,6 +3,7 @@
 #include "kinematics.h"
 #include "arm_travel.h"
 #include "calibration_store.h"
+#include "damiao.h"
 #include "gpio.h"
 #include "zdt_stepper.h"
 #include <stdlib.h>
@@ -54,6 +55,45 @@ static struct
 static bool stallPending;
 static uint32_t stallSince;
 static uint8_t referenced;
+static bool cameraConfirmed;
+static struct
+{
+    CameraPose pose;
+    uint32_t xMs, zMs, seq;
+    unsigned samples;
+} camera;
+
+bool Calibration_CameraReady(void)
+{
+    return cameraConfirmed && CalibrationStore_ReadCamera(NULL);
+}
+
+/* 静止按键示教只读当前反馈。每次同时拿到三轴的新样本，不能拿屏幕旧值凑次数。 */
+static void SampleCamera(void)
+{
+    DmFeedback dm = DM_Read();
+    ZDT_Feedback x = ZDT_GetFeedback(ROBOT_X_ID), z = ZDT_GetFeedback(ROBOT_Z_ID);
+    CameraPose p = {.yawDeg = dm.positionRad * 57.29577951f};
+    uint32_t xt, zt;
+    if (!dm.angleValid || !dm.positionMode || dm.state > 1 || !x.online || !z.online ||
+        ((x.flags | z.flags) & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) ||
+        !ArmEncoder_Sample(ROBOT_X_ID, &p.x, &xt) || !ArmEncoder_Sample(ROBOT_Z_ID, &p.z, &zt) ||
+        !CameraPoseAllowed(p))
+    {
+        camera.samples = 0;
+        return;
+    }
+    if (camera.samples && (abs((int)p.x - camera.pose.x) > 24 ||
+        abs((int)p.z - camera.pose.z) > 24 || fabsf(p.yawDeg - camera.pose.yawDeg) > 0.25f))
+        camera.samples = 0;
+    if (camera.samples && (camera.xMs == xt || camera.zMs == zt || camera.seq == dm.sequence))
+        return;
+    camera.xMs = xt;
+    camera.zMs = zt;
+    camera.seq = dm.sequence;
+    if (!camera.samples) camera.pose = p;
+    if (camera.samples < 3u) ++camera.samples;
+}
 const CalView *Calibration_View(void)
 {
     return &view;
@@ -74,6 +114,7 @@ void Calibration_Init(void)
     CalibrationStore_Load(&lift, &reach);
     ArmEncoder_Init();
     referenced = 0;
+    cameraConfirmed = false;
     keys.locked = true; /* 上电后必须先松开全部按键。 */
 }
 
@@ -83,6 +124,7 @@ static void Page(CalPage page)
     view.servoPreview = false;
     view.newCalibration = false;
     view.page = page;
+    camera.samples = 0;
     view.notice = NULL;
     view.positionValid = false;
     view.faultCommand = 0;
@@ -586,6 +628,18 @@ static void SingleTap(uint8_t key)
         else if (!StopJog()) Fault("停机发送失败");
         else Page(CAL_SELECT);
     }
+    else if (view.page == CAL_SELECT && key == KEY_OK)
+        Page(CAL_CAMERA);
+    else if (view.page == CAL_CAMERA && key == KEY_OK)
+    {
+        if (camera.samples < 3u) view.notice = "位置未稳或越界";
+        else if (!CalibrationStore_ReadCamera(NULL)) view.notice = "请长按保存";
+        else
+        {
+            cameraConfirmed = true;
+            view.notice = "已确认同圈";
+        }
+    }
     else if (view.page == CAL_SELECT && (key == KEY_PLUS || key == KEY_MINUS))
         SelectServoPoint(key == KEY_PLUS ? GRIP_OPEN : TRAY_FIRST);
     else if (view.page == CAL_SERVO)
@@ -620,6 +674,17 @@ static void Held(uint32_t now)
 {
     uint32_t duration = now - keys.pressedMs;
     uint8_t key = keys.gesture;
+    if (view.page == CAL_CAMERA && key == KEY_OK && !keys.repeated && duration >= SERVO_SAVE_MS)
+    {
+        keys.repeated = true;
+        if (camera.samples < 3u) view.notice = "位置未稳或越界";
+        else
+        {
+            cameraConfirmed = CalibrationStore_SaveCamera(camera.pose);
+            view.notice = cameraConfirmed ? "标定已保存" : "保存失败";
+        }
+        return;
+    }
     if (view.page == CAL_SERVO)
     {
         if (key == KEY_OUT && Servo_ForPoint(view.servoPoint) == SERVO_GRIP &&
@@ -753,6 +818,7 @@ void Calibration_Poll(bool idle, bool monitorBusy)
     uint32_t now = HAL_GetTick();
     CheckReference(&lift);
     CheckReference(&reach);
+    if (view.page == CAL_CAMERA) SampleCamera();
     ScanKeys(now, idle);
     if (idle && !monitorBusy && IsJogPage()) ServiceAxis(now);
 }

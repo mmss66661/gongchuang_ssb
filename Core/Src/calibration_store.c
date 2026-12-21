@@ -1,4 +1,5 @@
 #include "calibration_store.h"
+#include "arm_travel.h"
 #include "kinematics.h"
 #include "main.h"
 #include <string.h>
@@ -13,6 +14,9 @@ enum { TAG, MIN_MM, MAX_MM, SCALE, CHECKSUM, COMMIT, RECORD_WORDS };
 #define TRAY_TAG_V2  0x54520100u
 #define GRIP_TAG_V4  0x53560400u
 #define GRIP_CLEAR   (GRIP_TAG_V4 | 0xffu)
+#define CAMERA_TAG (0x43410100u | (ROBOT_X_ID << 4) | ROBOT_Z_ID)
+static CameraPose camera;
+static bool cameraSaved;
 static uintptr_t nextAddress;
 static uint16_t angles[SERVO_POINTS];
 static bool gripDefaults;
@@ -80,6 +84,7 @@ void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
     uint32_t record[RECORD_WORDS];
     for (unsigned p = 0; p < SERVO_POINTS; ++p) angles[p] = SERVO_UNSET;
     gripDefaults = true;
+    cameraSaved = false;
     nextAddress = (uintptr_t)_calib_start;
     while (nextAddress + sizeof(record) <= (uintptr_t)_calib_end)
     {
@@ -91,6 +96,12 @@ void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
         {
             Restore(record, z);
             Restore(record, x);
+            if (record[TAG] == CAMERA_TAG && record[1] <= UINT16_MAX && record[2] <= UINT16_MAX)
+            {
+                CameraPose pose = {(uint16_t)record[1], (uint16_t)record[2], 0};
+                memcpy(&pose.yawDeg, &record[3], sizeof(float));
+                if (CameraPoseAllowed(pose)) { camera = pose; cameraSaved = true; }
+            }
             uint32_t index = record[TAG] & 0xffu;
             if (record[TAG] == GRIP_CLEAR) ForgetGrip();
             else if (index < SERVO_POINTS && record[TAG] == ServoTag((ServoPoint)index) &&
@@ -130,6 +141,24 @@ static bool Append(uint32_t record[RECORD_WORDS])
     /* 首字写失败且仍为空时复用这一位置，避免重启扫描遇到空洞提前结束。 */
     if (*(const volatile uint32_t *)nextAddress != UINT32_MAX) nextAddress += bytes;
     return saved;
+}
+
+bool CalibrationStore_ReadCamera(CameraPose *pose)
+{
+    if (!cameraSaved) return false;
+    if (pose) *pose = camera;
+    return true;
+}
+
+bool CalibrationStore_SaveCamera(CameraPose pose)
+{
+    if (!CameraPoseAllowed(pose)) return false;
+    uint32_t record[RECORD_WORDS] = {CAMERA_TAG, pose.x, pose.z};
+    memcpy(&record[3], &pose.yawDeg, sizeof(float));
+    if (!Append(record)) return false;
+    camera = pose;
+    cameraSaved = true;
+    return true;
 }
 
 bool CalibrationStore_Save(const ArmAxis *axis)

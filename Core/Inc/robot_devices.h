@@ -7,13 +7,13 @@
 typedef enum
 {
     ALIGN_SOURCE, LOWER_SOURCE, GRIP, LIFT_SOURCE,
-    ALIGN_DEST, LOWER_DEST, RELEASE, RETRACT
+    ALIGN_DEST, LOWER_DEST, RELEASE, RETRACT, MOVE_TOOL
 } OperatorStage;
 
 typedef struct
 {
     OperatorCode code;
-    float x, y, baseZ; /* 云台坐标系，米。物料底面到夹持点的偏移由机构驱动换算。 */
+    float x, y, baseZ; /* 米。取放传物料底面，OP_MOVE 直接传末端高度。 */
     uint8_t slot;      /* 0..2 */
     bool loading;      /* true: 外部 -> 甲板，false: 甲板 -> 外部 */
 } Transfer;
@@ -22,6 +22,8 @@ typedef struct
 const char *Operator_Prepare(const Transfer *job);
 bool Operator_Calibrated(void);
 const char *Operator_Service(void);
+bool Operator_Holding(void);
+bool Operator_IsLook(const Transfer *job);
 
 /* 每次只推进当前阶段。HAL_BUSY 等待下次轮询，HAL_OK 表示到位已确认。
  * 失败时 reason 为静态英文标识，如 grip_empty、limit_switch。 */

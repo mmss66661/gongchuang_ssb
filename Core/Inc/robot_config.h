@@ -11,6 +11,8 @@
 #define ROBOT_STRAFE_GAIN         1.0f    /* 实测补偿，指令距离 / 实际侧移距离 */
 #define ROBOT_TURN_GAIN           1.0f    /* 按首段实测角速度/角度校准，默认使用几何值 */
 #define ROBOT_DRIVE_MAX_RPM       60.0f
+/* 保持转向和普通速度接口的限制。长距离平移单独按上位机时间预算规划。 */
+#define ROBOT_TRANSLATE_MAX_RPM   74.0f
 #define ROBOT_IMU_SIGN            1.0f   /* 从上向下看，逆时针转动读数应增加 */
 #define ROBOT_IMU_STALE_MS        350u
 /* 静置时从连续航向帧测量零偏。运动及停车后的振动阶段暂停学习。 */
@@ -50,5 +52,6 @@
 /* 留出停机和回包时间，上位机分别在 8 s / 25 s 超时。 */
 #define ROBOT_DRIVE_TIMEOUT_MS    7800u
 #define ROBOT_OPERATOR_TIMEOUT_MS 24800u
+#define ROBOT_ARM_MOVE_TIMEOUT_MS 4800u  /* 上位机 55 号动作等待 5 秒 */
 
 #endif

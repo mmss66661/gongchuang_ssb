@@ -332,9 +332,10 @@ static const char *Plan(float forwardMm, float leftMm, float angleDeg)
     {
         float required = longest * 60.0f / ((deadlineSec - 1.3f) * ZDT_PULSES_PER_REVOLUTION);
         if (required > rpm) rpm = ceilf(required);
-        if (rpm > ROBOT_DRIVE_MAX_RPM) rpm = ROBOT_DRIVE_MAX_RPM;
+        if (rpm > ROBOT_TRANSLATE_MAX_RPM) rpm = ROBOT_TRANSLATE_MAX_RPM;
     }
-    if (!(rpm >= 0.5f && rpm <= ROBOT_DRIVE_MAX_RPM)) return "speed_range";
+    float limit = drive.turning ? ROBOT_DRIVE_MAX_RPM : ROBOT_TRANSLATE_MAX_RPM;
+    if (!(rpm >= 0.5f && rpm <= limit)) return "speed_range";
     if (longest * 60.0f / (ZDT_PULSES_PER_REVOLUTION * (uint16_t)(rpm + 0.5f)) >= deadlineSec)
     {
         return "duration_range";

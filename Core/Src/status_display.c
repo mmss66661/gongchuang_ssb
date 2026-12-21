@@ -233,6 +233,35 @@ static void CalibrationScreen(const CalView *cal)
     }
     Text(0, 6, "机械臂标定", CYAN);
     Text(9, 6, cal->page == CAL_SELECT ? "K8 退出标定" : "K8 返回选轴", LABEL);
+    if (cal->page == CAL_CAMERA)
+    {
+        Text(0, 136, "相机位置", CYAN);
+        EncoderRow(2);
+        DmFeedback dm = DM_Read();
+        if (dm.angleValid)
+        {
+            int v = (int)lroundf(dm.positionRad * 572.9577951f);
+            snprintf(value, sizeof(value), "YAW %c%d.%d度", v < 0 ? '-' : '+',
+                     (v < 0 ? -v : v) / 10, (v < 0 ? -v : v) % 10);
+            Text(3, 6, value, WHITE);
+        }
+        else Text(3, 6, "达妙无反馈", AMBER);
+        CameraPose p;
+        if (CalibrationStore_ReadCamera(&p))
+        {
+            snprintf(value, sizeof(value), "X %u  Z %u", (unsigned)p.x, (unsigned)p.z);
+            Text(4, 6, value, GREEN);
+            int v = (int)lroundf(-p.yawDeg * 10);
+            snprintf(value, sizeof(value), "保存 YAW -%d.%d度", v / 10, v % 10);
+            Text(5, 6, value, GREEN);
+        }
+        else Text(4, 6, "未标定", AMBER);
+        Text(6, 6, "K7 长按保存相机位置", WHITE);
+        Text(7, 6, "K7 短按确认同圈", LABEL);
+        Text(8, 6, cal->notice ? cal->notice :
+             (Calibration_CameraReady() ? "已确认同圈" : "待确认同圈"), AMBER);
+        return;
+    }
     if (cal->page == CAL_SELECT)
     {
         Text(2, 6, "K5 夹爪   K6 料盘", CYAN);
@@ -240,7 +269,7 @@ static void CalibrationScreen(const CalView *cal)
         Text(4, 6, "K3/4  X", WHITE);
         Text(5, 6, "K1 上升   K2 下降", WHITE);
         Text(6, 6, "K3 伸出   K4 收回", WHITE);
-        Text(7, 6, "短按选轴 长按点动", GREEN);
+        Text(7, 6, "K7 相机位置", GREEN);
         Text(8, 6, "先托住升降滑台", AMBER);
         snprintf(value, sizeof(value), "ID %u", (unsigned)lift.address);
         Text(3, 88, value, CYAN);

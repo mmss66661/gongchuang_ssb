@@ -10,6 +10,7 @@
 #include "arm_demo.h"
 #include "servo.h"
 #include "robot_uart.h"
+#include "gpio.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -30,6 +31,7 @@ static struct
     uint32_t startedMs;
     Transfer transfer;
     OperatorStage stage;
+    bool committed;
 } active;
 
 /* 只记录已确认交接的物料。单机构 stop 不应清空已装车的物料。 */
@@ -37,20 +39,22 @@ static struct
 {
     uint8_t head, count;
     uint16_t picked, placed;
+    uint32_t lastId;
+    unsigned lastSlot;
 } deck;
 
 static const char *Stage(void)
 {
     static const char *const names[] = {
         "align_source", "lower_source", "grip", "lift_source",
-        "align_dest", "lower_dest", "release", "retract"
+        "align_dest", "lower_dest", "release", "retract", "move"
     };
     return active.type == CMD_ACTUATE ? names[active.stage] : "drive";
 }
 
 static void Send(const char *kind, const uint32_t *id, bool ok, const char *data)
 {
-    char frame[192];
+    char frame[288];
     char idField[28] = "";
     if (id) snprintf(idField, sizeof(idField), ",\"id\":%lu", (unsigned long)*id);
     int n = snprintf(frame, sizeof(frame),
@@ -64,9 +68,15 @@ static void Send(const char *kind, const uint32_t *id, bool ok, const char *data
 
 static void Fail(Command type, uint32_t id, const char *stage, const char *reason)
 {
-    char data[96];
+    char data[192];
     if (!reason || strlen(reason) > 48 || strpbrk(reason, "\"\\\n\r\t")) reason = "device_error";
-    snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\"", stage, reason);
+    if (type == CMD_ACTUATE && active.type == type && active.id == id &&
+        active.transfer.code != OP_MOVE && strcmp(stage, Stage()) == 0)
+        snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\",\"slot\":%u,"
+                 "\"count\":%u,\"head\":%u,\"committed\":%s", stage, reason,
+                 (unsigned)active.transfer.slot, (unsigned)deck.count, (unsigned)deck.head,
+                 active.committed ? "true" : "false");
+    else snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\"", stage, reason);
     Send(Protocol_Event(type), &id, false, data);
 }
 
@@ -110,6 +120,13 @@ static void LinkFault(const char *reason)
 
 static const char *PrepareTransfer(const Request *request)
 {
+    active.committed = false;
+    if (request->code == OP_MOVE)
+    {
+        active.stage = MOVE_TOOL;
+        active.transfer = (Transfer){.code=OP_MOVE, .x=request->x, .y=request->y, .baseZ=request->z};
+        return Operator_Prepare(&active.transfer);
+    }
     bool load = request->code == OP_FETCH || request->code == OP_RETRIEVE;
     if (load && deck.count == SLOT_COUNT) return "deck_full";
     if (!load && deck.count == 0) return "deck_empty";
@@ -133,8 +150,18 @@ static void Dispatch(const Request *request)
     switch (request->type)
     {
         case CMD_PING:
-            Send(kind, &request->id, true, "");
+        {
+            char data[180];
+            snprintf(data, sizeof(data), "\"count\":%u,\"head\":%u,\"last_id\":%lu,\"last_slot\":%u,"
+                     "\"arm_calibrated\":%s,\"look_confirmed\":%s,\"holding\":%s",
+                     (unsigned)deck.count, (unsigned)deck.head,
+                     (unsigned long)deck.lastId, deck.lastSlot,
+                     Operator_Calibrated() ? "true" : "false",
+                     Calibration_CameraReady() ? "true" : "false",
+                     Operator_Holding() ? "true" : "false");
+            Send(kind, &request->id, true, data);
             return;
+        }
         case CMD_STOP:
         {
             bool ok = Stop(request->mech, "stopped");
@@ -163,6 +190,11 @@ static void Dispatch(const Request *request)
             break;
     }
 
+    if (GPIO_ReadKeys() & (1u << 7))
+    {
+        Fail(request->type, request->id, "dispatch", "key_stop");
+        return;
+    }
     if (ArmDemo_Active())
     {
         Fail(request->type, request->id, "dispatch", "arm_demo_active");
@@ -241,6 +273,13 @@ static void PollTransfer(void)
         return;
     }
 
+    if (active.stage == MOVE_TOOL)
+    {
+        Send("actuate_done", &active.id, true, Operator_IsLook(&active.transfer) ?
+             "\"stage\":\"look\",\"holding\":true" : "\"stage\":\"moved\",\"holding\":true");
+        active.type = CMD_UNKNOWN;
+        return;
+    }
     /* RELEASE 成功才更新 FIFO；即使之后收臂中断，也不重复消费槽位。 */
     if (active.stage == RELEASE)
     {
@@ -255,6 +294,9 @@ static void PollTransfer(void)
             --deck.count;
             ++deck.placed;
         }
+        active.committed = true;
+        deck.lastId = active.id;
+        deck.lastSlot = active.transfer.slot;
         Display_SetCounts(deck.picked, deck.placed);
     }
     if (active.stage != RETRACT)
@@ -262,18 +304,25 @@ static void PollTransfer(void)
         ++active.stage;
         return;
     }
-    char data[64];
-    snprintf(data, sizeof(data), "\"slot\":%u,\"stage\":\"%s\"",
-             (unsigned)active.transfer.slot, active.transfer.loading ? "loaded" : "placed");
+    char data[112];
+    snprintf(data, sizeof(data), "\"slot\":%u,\"stage\":\"%s\",\"count\":%u,\"head\":%u,\"committed\":true",
+             (unsigned)active.transfer.slot, active.transfer.loading ? "loaded" : "placed",
+             (unsigned)deck.count, (unsigned)deck.head);
     Send(Protocol_Event(active.type), &active.id, true, data);
     active.type = CMD_UNKNOWN;
 }
 
 static void PollAction(bool monitorBusy)
 {
+    if (Operator_Holding())
+    {
+        const char *fault = Operator_Service();
+        if (fault) { LinkFault(fault); return; }
+    }
     if (active.type == CMD_UNKNOWN) return;
     bool arm = active.type == CMD_ACTUATE;
     uint32_t timeout = arm ? ROBOT_OPERATOR_TIMEOUT_MS : ROBOT_DRIVE_TIMEOUT_MS;
+    if (arm && active.stage == MOVE_TOOL) timeout = ROBOT_ARM_MOVE_TIMEOUT_MS;
     if (HAL_GetTick() - active.startedMs >= timeout)
     {
         Stop(arm ? ROBOT_OPERATOR_ID : ROBOT_CHASSIS_ID, "timeout");
@@ -346,6 +395,12 @@ void Robot_Poll(void)
     for (unsigned i = 0; i < 256 && RobotUart_Read(HOST_PORT, &byte); ++i)
     {
         HostByte(byte);
+    }
+    if ((active.type != CMD_UNKNOWN || Operator_Holding()) && (GPIO_ReadKeys() & (1u << 7)))
+    {
+        Stop(0, "key_stop");
+        Calibration_Poll(false, true);
+        return;
     }
     bool monitorBusy = ZDT_MonitorPoll();
     if (ArmDemo_Active())

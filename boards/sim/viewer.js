@@ -159,9 +159,12 @@
      else{span=228;focus.y+=78;if(cam==='iso'){az=1.21;el=.24}}
    }
    if(plan.mode==='field'){
-      az=cam==='top'?Math.PI/2:.87;el=cam==='top'?Math.PI/2-.0001:cam==='side'?.42:.92;
-      span=cam==='close'?620:cam==='side'?890:cam==='top'?3390:3420;
+      az=cam==='top' ? -Math.PI/2 : -.92;
+      el=cam==='top'?Math.PI/2-.0001:cam==='side'?.36:.96;
+      span=cam==='close'?620:cam==='side'?890:cam==='top'?3330:3520;
       focus.set(0,cam==='close'?215:cam==='side'?140:15,0);
+      if(cam==='scanner'){az=-Math.PI/2+.73;el=.20;span=184}
+      if(cam==='lcd'){az=Math.PI;el=.07;span=114}
    }
    if(plan.mode==='rear'){
       focus.set(-5,118,-124);span=cam==='close'?175:214;
@@ -180,6 +183,8 @@
    if(!invalid)return;
    const cen=focus.clone();
    if(plan.mode==='field'){
+     arena.labels.visible=span>=1800;
+     if(cam==='scanner'||cam==='lcd')arena[cam==='scanner'?'side':'display'].getWorldPosition(cen);
      if(cam==='close'||cam==='side'){
        cen.add(v(current.s.left,0,current.s.forward));
        if(cam==='close')cen.add(v(140*Math.sin(current.s.turn*rad),0,140*Math.cos(current.s.turn*rad)));
@@ -188,7 +193,8 @@
      if(plan.mode==='drive')cen.add(v(current.s.left,0,current.s.forward));
      else cen.set(current.p.l-50,current.p.base+77,current.p.f-6.5);
    }
-   camera.position.set(Math.sin(az)*Math.cos(el),Math.sin(el),Math.cos(az)*Math.cos(el)).multiplyScalar(1400).add(cen);
+   const bearing=cam==='scanner'||cam==='lcd'?az+current.s.turn*rad:az;
+   camera.position.set(Math.sin(bearing)*Math.cos(el),Math.sin(el),Math.cos(bearing)*Math.cos(el)).multiplyScalar(1400).add(cen);
    camera.lookAt(cen);renderer.render(scene,camera);invalid=false;
  }
  canvas.oncontextmenu=e=>e.preventDefault();
@@ -198,14 +204,18 @@
    if(!drag)return;
    const dx=e.clientX-drag[0],dy=e.clientY-drag[1];drag[0]=e.clientX;drag[1]=e.clientY;
    if(drag[2]){
-     if(cam==='close'&&!details(plan.mode)&&plan.mode!=='mount'){focus.copy(camera.position).addScaledVector(camera.getWorldDirection(v(0,0,0)),1400);cam='free'}
+     if((cam==='close'||cam==='side'||cam==='scanner'||cam==='lcd')&&!details(plan.mode)&&plan.mode!=='mount'){
+       focus.copy(camera.position).addScaledVector(camera.getWorldDirection(v(0,0,0)),1400);
+       if(cam==='scanner'||cam==='lcd')az+=current.s.turn*rad;
+       cam='free';
+     }
      const unit=camera.top*2/screen.clientHeight;
      focus.addScaledVector(v(1,0,0).applyQuaternion(camera.quaternion),-dx*unit);
      focus.addScaledVector(v(0,1,0).applyQuaternion(camera.quaternion),dy*unit);
    }else{az-=dx*.008;el=Math.min(Math.PI/2-.001,Math.max((plan.mode==='mount'||details(plan.mode))?-1.5:.015,el+dy*.007))}
    press('[data-camera]','camera','free');invalid=true;
  };
- canvas.onwheel=e=>{e.preventDefault();span=Math.max(plan.mode==='mount'||details(plan.mode)?18:85,Math.min(1550,span*Math.exp(e.deltaY*.001)));resize()};
+ canvas.onwheel=e=>{e.preventDefault();span=Math.max(plan.mode==='mount'||details(plan.mode)?18:85,Math.min(plan.mode==='field'?4800:1550,span*Math.exp(e.deltaY*.001)));resize()};
  new ResizeObserver(resize).observe(screen);
  function move(a){
    const {mode,s,p}=a,mountView=mode==='mount',drive=mode==='drive';
@@ -297,7 +307,9 @@
      $('hint').textContent='点击画面放大。相机输入来自三维渲染，识别结果不参与运动决策。';
    }
    const names=field?['全场','俯视','跟车','近看']:isRear?['立体','俯视','左侧','正后']:isWheel?['内侧','俯视','外侧','近看']:['立体','俯视','侧视','近看'];
-   document.querySelectorAll('[data-camera]').forEach((b,i)=>b.textContent=names[i]);
+   document.querySelectorAll('[data-camera]').forEach((b,i)=>{
+     if(i<names.length)b.textContent=names[i];else b.hidden=!field;
+   });
    $('readouts').innerHTML=activeRows().map(([k,name,min,max,step,unit])=>
     '<div class="read"><label for="slider'+k+'">'+name+'</label><output id="out'+k+'"></output><input type="range" id="slider'+k+'" min="'+min+'" max="'+max+'" step="'+step+'" '+(drive?'disabled':'')+'></div>').join('');
    if(!drive)for(const [k] of activeRows())$('slider'+k).oninput=e=>{
@@ -326,13 +338,19 @@
    $('next').disabled=a.done&&!custom;$('prev').disabled=time===0&&!custom;
    $('play').textContent=playing?'Ⅱ　暂停':custom?'回到轨迹':a.done?'↻　重播':'▶　播放';
    if(a.mode==='field'){
+      $('raceToggle').textContent=playing?'Ⅱ 暂停预演':a.done?'↻ 重播预演':'▶ 播放预演';
       const name=({raw:'原料区',rough:'粗加工区',stage:'暂存区',qr:'扫码位',home:'启停区',transit:'转运中'})[step.zone];
       $('stage').textContent=a.done?'两批完成 · 返回启停区':step.name;
       $('order').textContent='第 '+step.batch+' 批';
       const yaw=((s.turn%360+540)%360)-180;
       const dist=Math.hypot(p.l,p.f);
       $('axes').textContent='2.4 × 2.4 m · '+(step.zone==='transit'?'转运中':name);
-      status('','第 '+step.batch+' 批 · '+name,'车心 ('+fmt(s.forward,0)+', '+fmt(s.left,0)+') mm　航向 '+fmt(yaw,0)+'°　臂展 '+fmt(dist,0)+' mm');
+      if(step.zone==='home'&&plan.envelope){
+        const [w,d,h]=plan.envelope;
+        const over=w>300||d>300||h>400;
+        status(over?'warn':'',name+' '+plan.o.start+' · '+(over?'模型超出限值':'模型尺寸预检'),
+          '投影 '+fmt(w)+' × '+fmt(d)+' mm，高 '+fmt(h)+' mm。限值 300 × 300 × 400 mm，需实测含线束尺寸。');
+      }else status('','第 '+step.batch+' 批 · '+name,'车心 ('+fmt(s.forward,0)+', '+fmt(s.left,0)+') mm　航向 '+fmt(yaw,0)+'°　臂展 '+fmt(dist,0)+' mm');
       return;
    }
    if(a.mode==='rear'){
@@ -366,13 +384,50 @@
    else{if(time>=plan.total)time=0;custom=null;playing=true;last=0}
    update();
  }
- function choose(mode){
-   plan=mode==='field'?ArenaPlan.plan():K.plan(mode);press('[data-mode]','mode',mode);setup();seek(0);view(mode==='mount'?'close':'iso');
+ let scenario={};
+ const ruleKeys=['period','dir','pauses','dwell','error','tableH','overlap','start'];
+ function configureRace(){
+   const o=plan.o;
+   arena.configure(plan);
+   for(const k of ruleKeys)$(k).value=o[k];
+   $('rawRight').value=1200-o.rawX;$('qrTop').value=1200-o.qrY;
+   $('dwell').disabled=$('error').disabled=!o.pauses;
+   $('raceInfo').textContent='启停 '+o.start+'　'+o.period+' 秒/圈　'+(o.pauses?o.pauses+' 停 × '+o.dwell+' s':'不停转')+'　障碍 '+o.obstacles.length;
  }
+ function choose(mode){
+   plan=mode==='field'?ArenaPlan.plan(scenario):K.plan(mode);
+   if(mode==='field')configureRace();
+   press('[data-mode]','mode',mode);setup();seek(0);view(mode==='mount'?'close':mode==='field'?'top':'iso');
+   if(mode==='field'){
+     // 仅测起始姿态的可见装配网格，排除轨迹、隐藏物料和标注。
+     car.updateMatrixWorld(true);
+     const box=new T.Box3();
+     car.traverseVisible(node=>{if(node.isMesh)box.expandByObject(node,true)});
+     plan.envelope=[box.max.z-box.min.z,box.max.x-box.min.x,box.max.y];
+     update();
+   }
+ }
+ $('raceEdit').onclick=()=>{
+   $('raceFields').hidden=!$('raceFields').hidden;
+   $('raceEdit').setAttribute('aria-expanded',String(!$('raceFields').hidden));
+ };
+ $('pauses').onchange=()=>{$('dwell').disabled=$('error').disabled=+$('pauses').value===0};
+ $('raceFields').onsubmit=e=>{
+   e.preventDefault();
+   for(const k of ruleKeys)if(!$(k).disabled)scenario[k]=Number($(k).value);
+   scenario.rawX=1200-Number($('rawRight').value);scenario.qrY=1200-Number($('qrTop').value);
+   choose('field');$('raceEdit').click();
+ };
+ $('raceDefault').onclick=()=>{scenario={};choose('field')};
+ $('raceDraw').onclick=()=>{
+   scenario=ArenaPlan.draw(Object.keys(window.ruleCodes),Math.random,plan.o);
+   choose('field');
+ };
  document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>choose(b.dataset.mode));
  document.querySelectorAll('[data-camera]').forEach(b=>b.onclick=()=>view(b.dataset.camera));
- $('play').onclick=toggle;$('reset').onclick=()=>seek(0);
- $('seek').oninput=e=>seek(+e.target.value);
+ $('raceToggle').onclick=$('play').onclick=toggle;$('reset').onclick=()=>seek(0);
+ // 时间轴按毫秒取整，最右端可能略小于包含完整转盘相位的总时长。
+ $('seek').oninput=e=>seek(plan.total-Number(e.target.value)<.001?plan.total:Number(e.target.value));
  $('path').onchange=update;
  $('prev').onclick=()=>seek(time>current.step.start+.002?current.step.start:plan.steps[Math.max(0,current.j-1)].start);
  $('next').onclick=()=>seek(current.step.end);

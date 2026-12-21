@@ -149,7 +149,68 @@ for(const step of race.steps){
 }
 for(let i=0;i<3;i++){
     const p=last.blocks[i],j=field.colors.lastIndexOf(field.colors[i]),q=last.blocks[j];
-    assert.equal(q[2]-p[2],76);
+    assert.equal(q[2]-p[2],60);
     assert(Math.hypot(q[0]-p[0],q[1]-p[1])<.01);
 }
-console.log('PASS 7 scenes, 24 transfers, 2 batches, wheel and arm kinematics, all 3 stacks');
+assert.deepEqual(field.ring('rough',1),[150,-1125,6]);
+assert.deepEqual(field.ring('stage',3),[-1125,150,6]);
+assert.deepEqual(field.dims.rings,[53,58,65,75,85,95]);
+assert.deepEqual(field.dims.qrBoard,[297,210]);
+assert.deepEqual(field.layout({rawX:-100,overlap:75}).raw,[-100,1275]);
+assert.throws(()=>field.plan({period:5.9}));
+assert.throws(()=>field.plan({period:10.1}));
+assert.throws(()=>field.plan({task:'123+123+146+231'}));
+// In continuous mode the table must keep moving through every stop of the robot.
+for(const t of [race.total,race.marks.raw2,race.marks.qr,0,12.31]){
+    const frame=field.sample(race,t);
+    assert(frame.table.moving);
+    assert(Math.abs(frame.s.table-(-180-45*t))<1e-8);
+}
+require('../boards/sim/qr452.js');
+const tasks=Object.keys(window.ruleCodes);
+assert.equal(new Set(tasks.map(code=>[...code.slice(0,3)].sort().join(''))).size,20);
+let seed=534;
+const random=()=>((seed=(1664525*seed+1013904223)>>>0)/4294967296);
+let trials=0;
+for(const dir of [-1,1])for(const period of [6,10])for(const pauses of [0,1,2,3]){
+    const spin=field.clock(field.layout({dir,period,pauses,dwell:1}));
+    for(let i=0;i<3;i++){
+        const t=i*period/3+Math.min(pauses,i),d=i<pauses?1:0;
+        const a=spin.at(t+.5);
+        assert.equal(a.moving,!d);
+        if(d)assert(Math.abs(a.angle-(-180+dir*i*120))<1e-8);
+        assert(Math.abs(spin.at(t+d+.7).angle-spin.at(t+d+.2).angle-dir*180/period)<1e-8);
+    }
+    assert.equal(spin.cycle,period+pauses);
+    assert(Math.abs(spin.at(spin.cycle).angle+180-dir*360)<1e-8);
+    for(const task of tasks){
+        const options=field.draw(tasks,random);
+        const run=field.plan({...options,dir,period,pauses,task,error:trials++%2?10:-10});
+        const end=field.sample(run,run.total);
+        assert.deepEqual([end.s.forward,end.s.left],field.dims.starts[run.o.start-1]);
+        assert.equal(end.step.picked,12);assert.equal(end.step.placed,12);
+        for(const step of run.steps){
+            if(step.zone==='transit')assert(!step.loc.includes('tool'));
+            if(step.follow===null)continue;
+            const i=step.follow;
+            for(const q of [0,.5,1]){
+                const a=field.sample(run,step.start+q*step.duration);
+                const [cx,cy]=field.pivot(a.s),[dx,dy]=field.rotate([a.p.f,a.p.l],a.s.turn);
+                const [x,y]=field.raw(run.o,i,a.s.table);
+                assert(Math.hypot(cx+dx-x,cy+dy-y)<.001);
+                if(q===1&&step.name==='夹紧'){
+                    assert.equal(a.step.loc[i],'tool');
+                    assert(Math.abs(a.s.h-run.o.tableH)<1e-8);
+                    assert(y<1200);
+                }
+            }
+        }
+        for(let i=0;i<3;i++){
+            const j=run.o.colors.lastIndexOf(run.o.colors[i]);
+            const base=field.ring('stage',Number(task[4+i]));
+            assert.deepEqual(end.blocks[i],base);
+            assert.deepEqual(end.blocks[j],[base[0],base[1],base[2]+60]);
+        }
+    }
+}
+console.log('PASS 7 scenes, wheel and arm kinematics, 24 transfers, 3 stacks and '+trials+' turntable trials');

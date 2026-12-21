@@ -20,7 +20,11 @@ blank=np.full((360,640,3),114,np.uint8)
 assert not det.infer(blank,'arm',.25)['boxes']
 target=np.full((480,640,3),255,np.uint8)
 data=json.loads((ROOT/'sim'/'qr452.js').read_text().split('=',1)[1].strip().rstrip(';'))
-qr=np.array([[0 if c=='1' else 255 for c in row] for row in data],np.uint8)
-target[95:385,175:465]=cv2.cvtColor(cv2.resize(qr,(290,290),interpolation=cv2.INTER_NEAREST),cv2.COLOR_GRAY2BGR)
-assert det.infer(target,'qr',.25)['qr']=='452+321+254+312'
-print('PASS model SHA-256, ONNX CPU, letterbox, per-class NMS and QR')
+assert len(data)==20
+# 80 mm at the nominal 229 mm stand-off projects to about 145 px on the side camera.
+for code,rows in data.items():
+    assert len(rows)==29 and all(len(r)==29 and set(r)<=set('01') for r in rows)
+    qr=np.array([[0 if c=='1' else 255 for c in row] for row in rows],np.uint8)
+    target[89:234,247:392]=cv2.resize(qr,(145,145),interpolation=cv2.INTER_NEAREST)[:,:,None]
+    assert det.infer(target,'qr',.25)['qr']==code,code
+print('PASS model SHA-256, ONNX CPU, letterbox, per-class NMS and 20 QR codes')

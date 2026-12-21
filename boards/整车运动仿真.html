@@ -78,16 +78,44 @@ body.field #status{padding:8px 10px}body.field #scene{min-height:460px}
 body.field #segments{gap:0}body.field #segments i{border-radius:0}
 body.field #segments i:nth-child(10n){border-right:1px solid #fff}
 @media(max-width:950px){body.field #scene{min-height:310px;height:43vh}#telemetry{max-width:640px;width:100%;margin:auto}.tabs{display:flex;flex-wrap:wrap}}
+#raceBox{display:none}
+body.field #raceBox{display:block;background:white;border:1px solid var(--border);margin:0 0 12px;border-radius:12px;overflow:hidden}
+#raceBar,#raceFields{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:10px 16px}
+#raceBar b{color:#0d776c}#raceBar output{font:600 14px Consolas,monospace;color:#15374b}
+#raceBar button,#raceFields select,#raceFields input{font-size:13px;padding:5px 9px}
+#raceFields label{display:grid;gap:4px;font-size:12px;color:#42586c;flex:1;min-width:105px}
+#raceFields input{width:90px}#raceFields{border-top:1px solid var(--border);background:#f8fbfc}
+#raceFields p{flex-basis:100%;font-size:12px;color:#4f6572}
+#raceBar #raceEdit{margin-left:auto}#raceInfo{font-size:12px;color:#54667a}
+.cam nav{flex-wrap:wrap}
+@media(max-width:650px){#raceBar{padding:8px 10px;gap:6px 12px}#raceBar #raceEdit{margin-left:0}#raceBar output{font-size:12px}#raceInfo{width:100%}.cam label{white-space:nowrap}.cam nav button{padding:5px 7px}}
 </style></head>
 <body><main>
 <header><div class="row"><div class="logo"><svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 22l12 6 12-6-12-6zM4 22v-4l8-4M28 22v-4l-8-4M13 19V6h5v13M18 8h10v4H18M24 12v3"/></svg></div>
 <div><h1>整车运动仿真</h1><small>工创小车　/　Fusion 装配网格　·　F103 / F407</small></div></div><div class="row"><a href="整车解算台.html" target="_blank">打开解算台 ↗</a><span class="badge">●　离线演示</span></div></header>
 <nav class="tabs" aria-label="仿真场景"><button data-mode="field">场地与视觉</button><button data-mode="one">单件抓放</button><button data-mode="three">三槽装料</button><button data-mode="drive">麦轮行驶</button><button data-mode="mount">料盘安装</button><button data-mode="rear">车尾总成</button><button data-mode="wheel">麦轮轴接</button></nav>
+<section id="raceBox">
+<div id="raceBar"><b>初赛场地</b><span id="raceInfo"></span><output id="tableLive"></output>
+<button id="raceEdit" aria-expanded="false" aria-controls="raceFields">转盘与场地设置</button><button id="raceDraw">重新抽签</button><button id="raceToggle" class="primary">▶ 播放预演</button></div>
+<form id="raceFields" hidden>
+<label>启停区<select id="start"><option value="1">1 · 右上</option><option value="2">2 · 右下</option></select></label>
+<label>转向<select id="dir"><option value="-1">顺时针</option><option value="1">逆时针</option></select></label>
+<label>秒 / 圈<input id="period" type="number" step=".1" min="6" max="10" required></label>
+<label>每圈停留<select id="pauses"><option value="0">不停转</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option></select></label>
+<label>每次停留 / 秒<input id="dwell" type="number" step=".1" min=".1" max="60" required></label>
+<label>停位偏差 / °<input id="error" type="number" min="-10" max="10" step=".1" required></label>
+<label>盘心距右 / mm<input id="rawRight" type="number" min="1100" max="1300" required></label>
+<label>转盘伸入 / mm<input id="overlap" type="number" min="75" max="85" required></label>
+<label>转盘高度 / mm<input id="tableH" type="number" min="80" max="100" required></label>
+<label>码板距上 / mm<input id="qrTop" type="number" min="1100" max="1300" required></label>
+<button class="primary" type="submit">应用并复位</button><button id="raceDefault" type="button">恢复示例</button>
+<p>转动时每圈 6～10 秒，停留另计。停几次、停多久以现场为准。重新抽签保留当前停留设置，随机更换其余工况。</p>
+</form></section>
 <div class="layout">
 <section class="viewer">
 <div id="scene">
 <canvas id="model" aria-label="可旋转观察的整车模型"></canvas>
-<div class="cam"><nav aria-label="相机"><button data-camera="iso">立体</button><button data-camera="top">俯视</button><button data-camera="side">侧视</button><button data-camera="close">近看</button></nav>
+<div class="cam"><nav aria-label="相机"><button data-camera="iso">立体</button><button data-camera="top">俯视</button><button data-camera="side">侧视</button><button data-camera="close">近看</button><button data-camera="scanner" hidden>扫码安装</button><button data-camera="lcd" hidden>车尾屏</button></nav>
 <label hidden><input type="checkbox" id="showTray" checked> 显示料盘</label><label><input type="checkbox" id="path" checked> <span id="pathLabel">轨迹</span></label></div>
 <div id="axes">每格 50 mm</div><div id="sceneTip">拖动旋转 · 滚轮缩放 · 右键平移</div>
 <div id="notice">正在载入总装网格…</div>
@@ -100,11 +128,12 @@ body.field #segments i:nth-child(10n){border-right:1px solid #fff}
 </div></section>
 <aside><div class="spread"><h2 id="panelTitle">关节读数</h2><span class="muted" id="tag">0x31 · 单圈</span></div>
 <div id="telemetry" hidden>
+<div class="spread"><output class="mono" id="raceTask"></output><span class="muted" id="liveCount"></span></div>
 <div id="zones">
 <button data-jump="home">起点</button><button data-jump="qr">扫码</button><button data-jump="raw1">原料 1</button><button data-jump="rough1">加工 1</button>
 <button data-jump="stage1">暂存 1</button><button data-jump="raw2">原料 2</button><button data-jump="rough2">加工 2</button><button data-jump="stage2">叠放 2</button>
 </div>
-<div class="spread"><select id="feed" aria-label="相机来源"><option value="auto">自动切换</option><option value="arm">臂上 · 下视</option><option value="qr">侧向 · 扫码</option></select><span class="muted" id="optName"></span></div>
+<div class="spread"><select id="feed" aria-label="相机来源"><option value="auto">自动切换</option><option value="arm">臂上 · 下视</option><option value="qr">达妙外侧 · 扫码</option></select><span class="muted" id="optName"></span></div>
 <div class="spread"><label>下视镜头 <select id="lens" aria-label="下视镜头"><option value="1">队友内参</option><option value=".86">广角试算 0.86×</option><option value=".75">广角试算 0.75×</option></select></label><span class="muted" id="angleHint"></span></div>
 <div id="sensorBox"><canvas id="optic" width="640" height="360" title="点击放大，Esc 返回" aria-label="相机渲染与模型检测框"></canvas></div>
 <div class="spread"><label><input type="checkbox" id="realtime" checked> 连续识别</label><label>置信度 <output id="confText">0.25</output> <input id="conf" type="range" min=".05" max=".9" step=".05" value=".25"></label></div>
@@ -120,7 +149,8 @@ body.field #segments i:nth-child(10n){border-right:1px solid #fff}
 </aside>
 </div>
 <details><summary>模型依据、演示假设与适用范围</summary>
-<p><b>场地与视觉。</b> 采用队友场地配置的 2.4 m 方场、两处启停区、二维码、转盘、两块三环板和障碍物。两批演示按任务码 452+321+254+312 运动，采用为本车臂展调整的理想停车点，时间为演示时长。扫码用 OpenCV，臂上相机按 640×360 仿真，接入本地 ONNX 模型时只从相机原图检测。模型输出用于观察，路线和抓放仍由几何脚本控制。图像未模拟真实镜头畸变，未做刚体碰撞或动力学求解。</p>
+<p><b>初赛场地。</b> 参照 2027 智能搬运初赛图 1～5，场地 2400 mm 见方，物料底径 50 mm、高 60 mm。原料盘独立匀速，示例每圈 8 秒、不停留，现场可不同。抽签在 20 个任务码样例和预设障碍物候选区中取样。码板横放，默认下沿齐地。仿真中的扫码相机贴在达妙固定壳体外侧并朝车右，位置和焦距仍需实测。</p>
+<p><b>整场预演。</b> 观察位按本车臂展调整，使用已知的几何、预设任务码和转盘时钟预测抓取点。车尾屏显示预演任务和交接次数。相机面板单独显示 OpenCV 扫码和下视 YOLO 实际识别结果。启停区按起始可见网格估算外廓，线束和收拢姿态需实测。预演未验证行车越界、抓取受力、计时判罚或碰撞。</p>
 <p><b>离线运动学。</b> 用 Fusion《整车》可见实体重建刚体运动，未接入主控。静态总装没有装配关节，保留主要机械结构，简化电路和紧固件。三角网格不会反映皮带变形、导轨间隙、夹持力、失步、惯性、负载和线束。各阶段时长用于展示，不代表实际节拍。</p>
 <p><b>抓放。</b> 从旧示教归位完成姿态开始，X 57923、Z 36145、达妙 −180°、第一槽 2500 µs、夹爪 1644 µs。用同圈差值按 X −122.522 mm/转、Z +80 mm/转换算。未测量安装零角和实车毫米基准，暂将第一槽对到模型中离云台最远的杯位，由放料点反推出达妙朝前约 −205.17°、齿条投影约 190.65 mm。物料底面取杯底，爪轴高度暂比底面高 107.5 mm。取料台高度随旧示教点推算。禁止将推算值当作实机标定。</p>
 <p><b>夹爪与料盘。</b> 夹爪 1644 µs 采用模型姿态，2133 µs 时爪指各内转约 39.3°，假设夹紧后物料随动。三槽演示假设下一件在原处补入。按实测 2500、1640、774 µs 分别对位，动画盘体两次各转约 120°，忽略装配偏差。手动拖动关节仅查看姿态，不推断物料接触，继续播放将回到原轨迹。</p>

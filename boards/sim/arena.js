@@ -1,6 +1,6 @@
 'use strict';
 function makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,update,getState}){
- const {dims:D}=ArenaPlan, arena=group(scene), hints=group(arena), rig=group(car);
+ const {dims:D}=ArenaPlan, arena=group(scene), hints=group(arena), labels=group(hints), rig=group(car);
  const block=(parent,xyz,whd,m)=>mesh(parent,new T.BoxGeometry(...whd),m,xyz);
  const tube=(parent,xyz,r,h,m)=>mesh(parent,new T.CylinderGeometry(r,r,h,40),m,xyz);
  function texture(width,height,paint){
@@ -15,71 +15,88 @@ function makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,upda
    g.castShadow=false;return g;
  }
  // +世界 X 沿 Three.js +Z，+世界 Y 沿 +X。场地标注只在外部观察视图出现。
- const floor=mat(0xbcc6cb),ivory=mat(0xd6d4cc),paint=mat(0xe6ce78),navy=mat(0x215577);
- block(arena,[0,-20,0],[6600,12,6600],mat(0x82949e));
- block(arena,[0,-12,0],[2400,24,2400],floor);
+ const floor=mat(0xc6c4c6),ivory=mat(0xdbd9d4),paint=mat(0xf2eabc),navy=mat(0x425363);
+ block(arena,[0,-20,0],[6600,12,6600],mat(0xc9ced1));
+ block(arena,[0,-12,0],[D.size,24,D.size],floor);
  for(const a of [-1,1])for(const b of [-1,1]){
    block(arena,[a*D.cc,.65,b*D.cc],[D.corner,1.3,D.corner],paint);
-   tube(arena,[a*D.cc,1.39,b*D.cc],7,.12,mat(0xbda358));
  }
- for(const a of [-1,1]){
-   block(arena,[1196*a,1,0],[8,2,2400],navy);
-   block(arena,[0,1,1196*a],[2400,2,8],navy);
- }
- for(const [x,y] of D.starts)block(arena,[y,1,x],[300,2,300],mat(0x4285b6));
- for(const [x,y] of D.obstacles){
-   tube(arena,[y,50,x],25,100,mat(0x23354b));
-   tube(arena,[y,88,x],25.4,12,mat(0xef9531));
- }
+ for(const [x,y] of D.starts)block(arena,[y,.7,x],[300,1.4,300],mat(0x244bda));
+ const obstacles=Array.from({length:4},()=>tube(arena,[0,50,0],25,100,mat(0x111317)));
  function label(x,y,txt,color='#12394b'){
    const m=texture(512,100,(c,w,h)=>{
      c.fillStyle=color;c.beginPath();c.roundRect(4,4,w-8,h-8,24);c.fill();
      c.fillStyle='white';c.font='bold 50px "Microsoft YaHei",sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(txt,w/2,h/2);
    });
    const sprite=new T.Sprite(new T.SpriteMaterial({map:m.map,depthTest:false,transparent:true}));
-   sprite.scale.set(510,100,1);sprite.position.set(y,42,x);sprite.renderOrder=20;hints.add(sprite);
+   sprite.scale.set(360,87,1);sprite.position.set(y,42,x);sprite.renderOrder=20;labels.add(sprite);return sprite;
  }
- for(const [x,y,txt] of [[0,1540,'原料转盘'],[0,-1400,'粗加工区'],[-1440,0,'暂存区'],[1370,0,'二维码'],[1020,830,'启停 01'],[1020,-830,'启停 02']])label(x,y,txt);
+ const rawLabel=label(0,1545,'原料转盘'),qrLabel=label(1410,0,'二维码');
+ label(0,-1375,'粗加工区');label(-1410,0,'暂存区');
+ label(1050,822,'启停区 1');label(1050,-822,'启停区 2');
  for(const zone of ['rough','stage']){
    const [x,y]=D[zone],rough=zone==='rough';
-   block(arena,[y,3,x],rough?[150,6,580]:[580,6,150],ivory);
+   const [len,wid]=D.panel;
+   block(arena,[y,3,x],rough?[wid,6,len]:[len,6,wid],ivory);
    for(let n=1;n<=3;n++){
      const [fx,fy]=ArenaPlan.ring(zone,n);
      const m=texture(384,384,(c,w,h)=>{
        c.fillStyle='#f5f3ee';c.fillRect(0,0,w,h);
        c.translate(w/2,h/2);c.strokeStyle='#151719';c.fillStyle='#131518';
-       for(const r of [157,142,126,110,94]){c.lineWidth=r===94?7:5;c.beginPath();c.arc(0,0,r,0,Math.PI*2);c.stroke()}
-       c.textAlign='center';c.textBaseline='middle';c.font='bold 144px Arial';c.fillText(n,0,5);
+       const per=w/100;
+       D.rings.forEach((outer,i)=>{
+         const r=(outer-D.line)*per/2;
+         c.lineWidth=D.line*per;
+         c.setLineDash(i%2?[Math.PI*r/18,Math.PI*r/18]:[]);
+         c.beginPath();c.arc(0,0,r,0,Math.PI*2);c.stroke();
+       });
+       c.textAlign='center';c.textBaseline='middle';c.font='bold 153px Arial';c.fillText(n,0,5);
      });
      const g=groundPatch(fx,fy,6.15,100,100,m);
      // 将字顶朝向对应工位外沿。
      g.rotation.z=rough?Math.PI/2:0;
    }
  }
- const qrBoard=texture(464,464,(c,w,h)=>{
-   c.fillStyle='white';c.fillRect(0,0,w,h);c.fillStyle='black';
-   const a=window.taskMatrix;
-   a.forEach((row,y)=>[...row].forEach((q,x)=>{if(q==='1')c.fillRect(x*16,y*16,16,16)}));
- });
- tube(arena,[0,150,1070],12,300,mat(0x59697b));
- block(arena,[0,300,1052],[210,297,8],ivory);
- const qr=mesh(arena,new T.PlaneGeometry(110.5,110.5),qrBoard,[0,300,1047.8]);qr.rotation.y=Math.PI;
- const table=group(arena,[D.raw[1],0,D.raw[0]]);
- tube(table,[0,35,0],40,70,navy);tube(table,[0,80,0],150,20,ivory);
- block(table,[0,90.2,135],[8,.4,19],navy);
+ const board=group(arena);
+ tube(board,[0,-52,15],9,106,mat(0x60666a));
+ block(board,[0,0,4],[D.qrBoard[0],D.qrBoard[1],8],ivory);
+ const qrBoard=texture(464,464,()=>{});
+ qrBoard.map.magFilter=T.NearestFilter;
+ const qr=mesh(board,new T.PlaneGeometry(D.qrSize,D.qrSize),qrBoard,[0,0,-.15]);qr.rotation.y=Math.PI;
+ const table=group(arena),support=tube(arena,[0,35,0],75,70,navy);
+ tube(table,[0,-8,0],D.disc/2,16,ivory);
+ block(table,[0,.18,135],[5,.36,20],navy);
+ const palette={red:0xd02c31,yellow:0xf1ad09,blue:0x185ca6,green:0x16804a,black:0x282829,lightblue:0x59c2d1};
  const solids=ArenaPlan.colors.map(col=>{
    const g=group(arena);
-   const m=mat(({green:0x16804a,black:0x282829,yellow:0xf1ad09})[col],.04,.49);
-   tube(g,[0,4,0],20,8,m);
-   mesh(g,new T.CylinderGeometry(15,20,60,48),m,[0,38,0]);
-   tube(g,[0,72,0],15,8,m);
-   // 轻微倒角，形成可辨认的顶面边缘。
-   const edge=mesh(g,new T.TorusGeometry(14.45,.55,8,48),m,[0,75.5,0]);edge.rotation.x=Math.PI/2;
+   const m=mat(palette[col],.04,.49);
+   tube(g,[0,D.band/2,0],D.bottom/2,D.band,m);
+   mesh(g,new T.CylinderGeometry(D.top/2,D.bottom/2,D.height-2*D.band,56),m,[0,D.height/2,0]);
+   tube(g,[0,D.height-D.band/2,0],D.top/2,D.band,m);
    return g;
  });
  const lineMat=new T.LineDashedMaterial({color:0x007669,dashSize:29,gapSize:16});
- const route=new T.LineSegments(new T.BufferGeometry().setFromPoints(ArenaPlan.plan().nav.flat().map(([x,y])=>v(y,3,x))),lineMat);
- route.computeLineDistances();hints.add(route);
+ const route=new T.LineSegments(new T.BufferGeometry(),lineMat);
+ hints.add(route);
+ function configure(plan){
+   const {o}=plan;
+   board.position.set(o.qrY,o.qrH,1200);
+   const image=qrBoard.map.image,c=image.getContext('2d');
+   c.fillStyle='white';c.fillRect(0,0,464,464);c.fillStyle='black';
+   window.ruleCodes[o.task].forEach((row,y)=>[...row].forEach((q,x)=>{if(q==='1')c.fillRect(x*16,y*16,16,16)}));
+   qrBoard.map.needsUpdate=true;
+   table.position.set(o.raw[1],o.tableH,o.raw[0]);
+   support.position.set(o.raw[1],(o.tableH-16)/2,o.raw[0]);support.scale.y=(o.tableH-16)/70;
+   rawLabel.position.z=o.rawX;qrLabel.position.x=o.qrY;
+   solids.forEach((g,i)=>g.children[0].material.color.set(palette[o.colors[i]]));
+   obstacles.forEach((g,i)=>{
+      g.visible=!!o.obstacles[i];
+      if(g.visible)g.position.set(o.obstacles[i][1],50,o.obstacles[i][0]);
+   });
+   route.geometry.dispose();
+   route.geometry=new T.BufferGeometry().setFromPoints(plan.nav.flat().map(([x,y])=>v(y,3,x)));
+   route.computeLineDistances();
+ }
  // 夹爪顶板的开孔中心与四个安装孔来自 CAD，板卡与镜头外形为占位件。
  const sensor=group(root.slide,[10.55,282.691,200.665]);
  const green=mat(0x146458),black=mat(0x121923),metal=mat(0xbecbd5,.45),glass=mat(0x0e537b,.45,.18);
@@ -99,15 +116,39 @@ function makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,upda
    $('angleHint').textContent='水平 '+((Math.atan(cx/(fx*f))+Math.atan((640-cx)/(fx*f)))*180/Math.PI).toFixed(1)+'°';
  }
  lens();
- // 侧相机支架为演示假设，扫码停车时使光轴穿过码板中心。
- const tower=group(rig,[40,0,-119]);
- block(tower,[0,188,0],[8,215,8],mat(0x4c5a6d));block(tower,[0,82,0],[20,3.3,25],black);
- const side=group(tower,[0,295,0]);side.rotation.y=Math.atan2(310,119);
- block(side,[0,0,0],[34,28,16],black);block(side,[0,0,8.6],[31,25,1.2],green);
- for(const [z,r,h,m] of [[12,9,6,black],[16,7,2,metal],[17.2,5,1,glass]]){
+ // 达妙固定外壳朝车右的切面，局部 -X 向外。与升降、伸缩和云台上板解耦。
+ const side=group(rig,[-78.5,57,-6.5]);side.rotation.y=-Math.PI/2;
+ block(side,[0,0,1.75],[24,24,3.5],black);
+ block(side,[0,0,4.35],[32,28,1.7],green);
+ for(const x of [-13,13])for(const y of [-11,11]){
+   const screw=tube(side,[x,y,5.7],1.25,1,metal);screw.rotation.x=Math.PI/2;
+ }
+ block(side,[0,0,7.8],[17,17,5.2],black);
+ for(const [z,r,h,m] of [[12.4,7.8,4,black],[15,7.1,1.2,metal],[16,5.8,.9,glass]]){
    const lens=tube(side,[0,0,z],r,h,m);lens.rotation.x=Math.PI/2;
  }
- const qrCam=new T.PerspectiveCamera(60,4/3,1,4500);side.add(qrCam);qrCam.rotation.y=Math.PI;qrCam.position.z=18;
+ const qrCam=new T.PerspectiveCamera(60,4/3,1,4500);
+ side.add(qrCam);qrCam.rotation.y=Math.PI;qrCam.position.z=17;
+ // 车尾屏预演按任务和交接状态刷新，实际扫码结果只由相机面板报告。
+ const lcd=texture(840,530,()=>{});
+ const display=mesh(rig,new T.PlaneGeometry(84,53),lcd,[18,113.32,-167.2]);
+ display.rotation.y=Math.PI;display.castShadow=false;
+ let displayed='';
+ function updateDisplay(code,picked,placed){
+   const key=code+' '+picked+' '+placed;
+   if(key===displayed)return;
+   displayed=key;
+   const c=lcd.map.image.getContext('2d');
+   c.fillStyle='#09202c';c.fillRect(0,0,840,530);
+   c.textAlign='center';c.textBaseline='middle';c.fillStyle='white';
+   c.font='bold 180px Consolas, monospace';
+   c.fillText(code.slice(0,8),420,101,806);
+   c.fillText(code.slice(8),420,273,806);
+   c.fillStyle='#7dffcf';c.font='bold 166px "Microsoft YaHei",sans-serif';
+   // 右下角有线束，数字留在屏幕左侧。
+   c.fillText('抓'+picked+'  放'+placed,315,443,598);
+   lcd.map.needsUpdate=true;
+ }
  const cv=$('optic'),ctx=cv.getContext('2d');
  const target=new T.WebGLRenderTarget(640,360,{colorSpace:T.SRGBColorSpace});
  const localHost=['127.0.0.1','localhost'].includes(location.hostname)&&location.protocol==='http:';
@@ -164,7 +205,7 @@ function makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,upda
    const image=ctx.createImageData(640,h);
    for(let i=0;i<h;i++)image.data.set(pixel.subarray((h-1-i)*2560,(h-i)*2560),i*2560);
    dirty=false;lastDraw=now;
-   $('optName').textContent=(feed==='arm'?'下视':'侧向')+' · 640×'+h;
+   $('optName').textContent=(feed==='arm'?'下视':'达妙外侧')+' · 640×'+h;
    if(!rawFrame||!live){rawFrame=image;ctx.putImageData(image,0,0)}
    if(live)infer(image,feed,stamp);
    else if(!localHost)$('detectText').textContent='本地文件仅显示原图。运行 boards/start_vision.cmd 打开带识别的页面。';
@@ -172,11 +213,19 @@ function makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,upda
  }
  function sync(state){
    const field=state.mode==='field';
-   arena.visible=field;rig.visible=field;
+   arena.visible=field;rig.visible=!['mount','rear','wheel'].includes(state.mode);
+   display.visible=field;
    if(!field){a=null;return}
    if(!a||a.step.zone!==state.step.zone||a.step.batch!==state.step.batch||Math.abs(a.t-state.t)>.7)changed();
    a=state;dirty=true;
    table.rotation.y=state.s.table*Math.PI/180;
+   const o=getState().plan.o;
+   $('tableLive').textContent=(state.table.moving?'匀速转动':'停留 '+state.table.dwellLeft.toFixed(1)+' s')+
+     ' · '+(o.dir>0?'逆时针':'顺时针')+' · '+(((state.s.table%360)+360)%360).toFixed(1)+'°';
+   const code=state.t>=getState().plan.marks.qr?o.task:'';
+   $('raceTask').textContent=code?'预设 '+code:'等待扫码';
+   $('liveCount').textContent='抓 '+state.step.picked+'　放 '+state.step.placed;
+   updateDisplay(code||'---+---+---+---',state.step.picked,state.step.placed);
    state.blocks.forEach((p,i)=>{solids[i].visible=!!p;if(p)solids[i].position.set(p[1],p[2],p[0])});
    hints.visible=$('path').checked;
    const name=['raw','rough','stage'].includes(state.step.zone)?state.step.zone+state.step.batch:state.step.zone;
@@ -199,5 +248,5 @@ function makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,upda
  document.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jump(b.dataset.jump));
  $('once').disabled=$('realtime').disabled=!localHost;
  $('realtime').checked=localHost;
- return {sync,render,jump,changed};
+ return {sync,render,jump,changed,configure,side,display,labels};
 }

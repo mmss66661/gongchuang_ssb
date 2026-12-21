@@ -133,6 +133,7 @@
  }
  const focus=v(0,185,0);let az=-.74,el=.51,span=550,cam='iso',drag=null;
  let plan=K.plan('one'),time=0,playing=false,custom=null,last=0,invalid=true,current;
+ const arena=makeArena({T,renderer,scene,car,root,group,mesh,mat,v,$,seek,pause,update,getState:()=>({plan,time})});
  function resize(){
    const w=screen.clientWidth,h=screen.clientHeight;
    if(!w||!h)return;
@@ -157,6 +158,11 @@
      else if(cam==='side'){span=92;az=-Math.PI/2;el=0;focus.y+=71}
      else{span=228;focus.y+=78;if(cam==='iso'){az=1.21;el=.24}}
    }
+   if(plan.mode==='field'){
+      az=cam==='top'?Math.PI/2:.87;el=cam==='top'?Math.PI/2-.0001:cam==='side'?.42:.92;
+      span=cam==='close'?620:cam==='side'?890:cam==='top'?3390:3420;
+      focus.set(0,cam==='close'?215:cam==='side'?140:15,0);
+   }
    if(plan.mode==='rear'){
       focus.set(-5,118,-124);span=cam==='close'?175:214;
       az=cam==='side'?Math.PI/2:cam==='iso'?2.74:Math.PI;
@@ -173,7 +179,12 @@
  function plot(){
    if(!invalid)return;
    const cen=focus.clone();
-   if(cam==='close'&&!details(plan.mode)&&plan.mode!=='mount'&&current){
+   if(plan.mode==='field'){
+     if(cam==='close'||cam==='side'){
+       cen.add(v(current.s.left,0,current.s.forward));
+       if(cam==='close')cen.add(v(140*Math.sin(current.s.turn*rad),0,140*Math.cos(current.s.turn*rad)));
+     }
+   }else if(cam==='close'&&!details(plan.mode)&&plan.mode!=='mount'&&current){
      if(plan.mode==='drive')cen.add(v(current.s.left,0,current.s.forward));
      else cen.set(current.p.l-50,current.p.base+77,current.p.f-6.5);
    }
@@ -202,9 +213,12 @@
    wheels.forEach((w,i)=>w.rotation.x=a.wheels[i]/38);
    const tail=mode==='rear',wheel=mode==='wheel',detail=details(mode),spread=s.spread/100;
    car.visible=!wheel;wheelDemo.visible=wheel;
-   root.base.visible=root.yaw.visible=axisArrow.visible=!mountView&&!detail;
+   const field=mode==='field';
+   arena.sync(a);
+   root.base.visible=root.yaw.visible=!mountView&&!detail;
+   axisArrow.visible=!field&&!mountView&&!detail;
    mount.visible=!detail;rearGroup.visible=!mountView&&!wheel;
-   ground.visible=grid.visible=!mountView&&!detail;
+   ground.visible=grid.visible=!mountView&&!detail&&!field;
    for(const w of wheels)w.visible=!mountView&&!detail;
    for(const [key,obj] of Object.entries(rear)){
       obj.visible=!tail||enabled[key]!==false;
@@ -234,12 +248,13 @@
      const m=a.items[i];o.visible=!!m&&!custom;
      if(m)o.position.set(m.l,m.base,m.f);
    });
-   plinth.visible=pad.visible=!(mountView||drive||detail);
-   pathArm.visible=$('path').checked&&!mountView&&!drive&&!detail;
+   plinth.visible=pad.visible=!(mountView||drive||detail||field);
+   pathArm.visible=$('path').checked&&!mountView&&!drive&&!detail&&!field;
    pathDrive.visible=$('path').checked&&drive;
    invalid=true;
  }
  const rows={
+    field:[],
     rear:[['spread','分解程度',0,100,1,'%']],
     wheel:[['spread','分解程度',0,100,1,'%'],['spin','轮体旋转',0,360,1,'°']],
     arm:[['x','X 伸缩 · ID 5',578,63894,1,''],['z','Z 升降 · ID 6',0,65535,1,''],['dm','达妙回转',-360,0,.1,'°'],['grip','夹爪 · PB6',1155,2133,1,'µs'],['us','料盘 · PB7',774,2500,1,'µs']],
@@ -273,7 +288,15 @@
      $('go').textContent='分解查看';$('review').textContent=isRear?'正后视图':'看轮外侧';
      $('hint').textContent=isRear?'分解时隐藏线束。单独勾选各组件查看屏幕后方的布置。':'从电机侧观察圆孔和两颗锁紧螺钉。切到外侧看四颗正面螺钉。';
    }
-   const names=isRear?['立体','俯视','左侧','正后']:isWheel?['内侧','俯视','外侧','近看']:['立体','俯视','侧视','近看'];
+   const field=plan.mode==='field';
+   $('telemetry').hidden=!field;document.body.classList.toggle('field',field);
+   if(field){
+     arena.changed();$('panelTitle').textContent='虚拟相机';$('tag').textContent='只读 · 不控制实车';
+     $('go').textContent='上一工位';$('review').textContent='下一工位';
+     $('axes').textContent='2.4 × 2.4 m · 规划演示';
+     $('hint').textContent='点击画面放大。相机输入来自三维渲染，识别结果不参与运动决策。';
+   }
+   const names=field?['全场','俯视','跟车','近看']:isRear?['立体','俯视','左侧','正后']:isWheel?['内侧','俯视','外侧','近看']:['立体','俯视','侧视','近看'];
    document.querySelectorAll('[data-camera]').forEach((b,i)=>b.textContent=names[i]);
    $('readouts').innerHTML=activeRows().map(([k,name,min,max,step,unit])=>
     '<div class="read"><label for="slider'+k+'">'+name+'</label><output id="out'+k+'"></output><input type="range" id="slider'+k+'" min="'+min+'" max="'+max+'" step="'+step+'" '+(drive?'disabled':'')+'></div>').join('');
@@ -284,7 +307,7 @@
    $('seek').max=plan.total;
  }
  function update(){
-   const a=K.sample(plan,time),mountView=a.mode==='mount',drive=a.mode==='drive';
+   const a=plan.mode==='field'?ArenaPlan.sample(plan,time):K.sample(plan,time),mountView=a.mode==='mount',drive=a.mode==='drive';
    if(custom){
      a.s={...custom};a.p=K.position(a.s);
    }
@@ -302,6 +325,16 @@
    Array.from($('segments').children).forEach((el,i)=>el.className=i<a.j||a.done?'done':i===a.j?'live':'');
    $('next').disabled=a.done&&!custom;$('prev').disabled=time===0&&!custom;
    $('play').textContent=playing?'Ⅱ　暂停':custom?'回到轨迹':a.done?'↻　重播':'▶　播放';
+   if(a.mode==='field'){
+      const name=({raw:'原料区',rough:'粗加工区',stage:'暂存区',qr:'扫码位',home:'启停区',transit:'转运中'})[step.zone];
+      $('stage').textContent=a.done?'两批完成 · 返回启停区':step.name;
+      $('order').textContent='第 '+step.batch+' 批';
+      const yaw=((s.turn%360+540)%360)-180;
+      const dist=Math.hypot(p.l,p.f);
+      $('axes').textContent='2.4 × 2.4 m · '+(step.zone==='transit'?'转运中':name);
+      status('','第 '+step.batch+' 批 · '+name,'车心 ('+fmt(s.forward,0)+', '+fmt(s.left,0)+') mm　航向 '+fmt(yaw,0)+'°　臂展 '+fmt(dist,0)+' mm');
+      return;
+   }
    if(a.mode==='rear'){
       metrics([['主屏外框估算','100 × 60 mm'],['车尾板宽','110 mm']]);
       status('','后置屏幕与右侧配电板','按实物照片估算安装位置，线束仅示意走向。板孔、端子、绑带及线束余量有待测量。');
@@ -334,7 +367,7 @@
    update();
  }
  function choose(mode){
-   plan=K.plan(mode);press('[data-mode]','mode',mode);setup();seek(0);view(mode==='mount'?'close':'iso');
+   plan=mode==='field'?ArenaPlan.plan():K.plan(mode);press('[data-mode]','mode',mode);setup();seek(0);view(mode==='mount'?'close':'iso');
  }
  document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>choose(b.dataset.mode));
  document.querySelectorAll('[data-camera]').forEach(b=>b.onclick=()=>view(b.dataset.camera));
@@ -344,9 +377,15 @@
  $('prev').onclick=()=>seek(time>current.step.start+.002?current.step.start:plan.steps[Math.max(0,current.j-1)].start);
  $('next').onclick=()=>seek(current.step.end);
  $('showTray').onchange=update;
- $('go').onclick=()=>seek((details(plan.mode)||plan.mode==='mount')?plan.steps[0].end:plan.steps[2].end);
+ function station(dir){
+   const nodes=Object.values(plan.marks);
+   const pos=dir>0?nodes.find(t=>t>time+.01):nodes.reverse().find(t=>t<time-.01);
+   arena.changed();seek(pos??(dir>0?plan.total:0));
+ }
+ $('go').onclick=()=>plan.mode==='field'?station(-1):seek((details(plan.mode)||plan.mode==='mount')?plan.steps[0].end:plan.steps[2].end);
  $('review').onclick=()=>{
-   if(details(plan.mode)){seek(0);view(plan.mode==='rear'?'close':'side')}
+   if(plan.mode==='field')station(1);
+   else if(details(plan.mode)){seek(0);view(plan.mode==='rear'?'close':'side')}
    else if(plan.mode==='mount')seek(plan.total);
    else choose('mount');
  };
@@ -364,10 +403,10 @@
      update();
    }
    if(playing)last=now;
-   plot();requestAnimationFrame(frame);
+   plot();arena.render(now);requestAnimationFrame(frame);
  }
  const initial=location.hash.slice(1);
- choose(details(initial)?initial:'one');plot();$('notice').hidden=true;requestAnimationFrame(frame);
+ choose(initial==='field'?'field':details(initial)?initial:'one');plot();$('notice').hidden=true;requestAnimationFrame(frame);
 })().catch(error=>{
  console.error(error);document.getElementById('notice').textContent='无法加载 3D 视图。请保留同目录 sim 文件夹，并使用支持 WebGL 的新版 Edge 或 Chrome。 '+error.message;
 });

@@ -1,5 +1,8 @@
 # CMake, Ninja and compiler output
 /build/
+/.local-vision/
+/boards/sim/*.onnx
+*.engine
 /cmake-build-*/
 /CMakeFiles/
 /CMakeCache.txt
@@ -14,6 +17,7 @@
 *.bin
 *.hex
 *.exe
+*.stackdump
 *.su
 *.tmp
 

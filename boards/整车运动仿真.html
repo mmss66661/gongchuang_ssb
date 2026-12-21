@@ -65,11 +65,24 @@ summary{cursor:pointer;color:#35556a;font-weight:600}details p{margin-top:9px}su
 #layers input{margin:0 2px}
 #cadFiles a{color:#096a62;font-weight:bold;text-decoration:none;font-size:13px}
 @media(max-width:600px){.tabs{grid-template-columns:repeat(3,1fr)}}
+#telemetry{display:grid;gap:8px}
+#optic{width:100%;height:auto;display:block;position:static;cursor:zoom-in;border-radius:7px;background:#152c38}
+#sensorBox{position:relative}#sensorBox:fullscreen{display:grid;place-items:center;background:#162c38}
+#sensorBox:fullscreen #optic{height:100%;object-fit:contain;cursor:zoom-out}
+#zones{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+#zones button,#telemetry select,#once,#saveFrame{font-size:12px;padding:6px}
+#zones button{font-weight:600}#detectText{font-size:12px;min-height:34px;color:#1c5267;overflow-wrap:anywhere}
+#telemetry label{font-size:12px}#conf{width:78px}#telemetry .spread{gap:4px;flex-wrap:wrap}
+body.field aside{gap:9px}body.field #nums,body.field #readouts{display:none}body.field #foot{padding-top:6px}
+body.field #status{padding:8px 10px}body.field #scene{min-height:460px}
+body.field #segments{gap:0}body.field #segments i{border-radius:0}
+body.field #segments i:nth-child(10n){border-right:1px solid #fff}
+@media(max-width:950px){body.field #scene{min-height:310px;height:43vh}#telemetry{max-width:640px;width:100%;margin:auto}.tabs{display:flex;flex-wrap:wrap}}
 </style></head>
 <body><main>
 <header><div class="row"><div class="logo"><svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 22l12 6 12-6-12-6zM4 22v-4l8-4M28 22v-4l-8-4M13 19V6h5v13M18 8h10v4H18M24 12v3"/></svg></div>
 <div><h1>整车运动仿真</h1><small>工创小车　/　Fusion 装配网格　·　F103 / F407</small></div></div><div class="row"><a href="整车解算台.html" target="_blank">打开解算台 ↗</a><span class="badge">●　离线演示</span></div></header>
-<nav class="tabs" aria-label="仿真场景"><button data-mode="one">单件抓放</button><button data-mode="three">三槽装料</button><button data-mode="drive">麦轮行驶</button><button data-mode="mount">料盘安装</button><button data-mode="rear">车尾总成</button><button data-mode="wheel">麦轮轴接</button></nav>
+<nav class="tabs" aria-label="仿真场景"><button data-mode="field">场地与视觉</button><button data-mode="one">单件抓放</button><button data-mode="three">三槽装料</button><button data-mode="drive">麦轮行驶</button><button data-mode="mount">料盘安装</button><button data-mode="rear">车尾总成</button><button data-mode="wheel">麦轮轴接</button></nav>
 <div class="layout">
 <section class="viewer">
 <div id="scene">
@@ -86,6 +99,18 @@ summary{cursor:pointer;color:#35556a;font-weight:600}details p{margin-top:9px}su
 <select id="rate" aria-label="回放倍速"><option value=".25">0.25 倍</option><option value=".5">0.5 倍</option><option value="1" selected>1 倍</option><option value="2">2 倍</option><option value="4">4 倍</option></select></div>
 </div></section>
 <aside><div class="spread"><h2 id="panelTitle">关节读数</h2><span class="muted" id="tag">0x31 · 单圈</span></div>
+<div id="telemetry" hidden>
+<div id="zones">
+<button data-jump="home">起点</button><button data-jump="qr">扫码</button><button data-jump="raw1">原料 1</button><button data-jump="rough1">加工 1</button>
+<button data-jump="stage1">暂存 1</button><button data-jump="raw2">原料 2</button><button data-jump="rough2">加工 2</button><button data-jump="stage2">叠放 2</button>
+</div>
+<div class="spread"><select id="feed" aria-label="相机来源"><option value="auto">自动切换</option><option value="arm">臂上 · 下视</option><option value="qr">侧向 · 扫码</option></select><span class="muted" id="optName"></span></div>
+<div class="spread"><label>下视镜头 <select id="lens" aria-label="下视镜头"><option value="1">队友内参</option><option value=".86">广角试算 0.86×</option><option value=".75">广角试算 0.75×</option></select></label><span class="muted" id="angleHint"></span></div>
+<div id="sensorBox"><canvas id="optic" width="640" height="360" title="点击放大，Esc 返回" aria-label="相机渲染与模型检测框"></canvas></div>
+<div class="spread"><label><input type="checkbox" id="realtime" checked> 连续识别</label><label>置信度 <output id="confText">0.25</output> <input id="conf" type="range" min=".05" max=".9" step=".05" value=".25"></label></div>
+<div class="spread"><button id="once">暂停并识别</button><button id="saveFrame">保存原图</button><span id="runtime" class="muted"></span></div>
+<p id="detectText" aria-live="polite"></p>
+</div>
 <div id="readouts"></div>
 <div id="layers" hidden></div>
 <div id="cadFiles" class="spread" hidden><a id="stepLink" download>下载 STEP ↓</a><a id="renderLink" target="_blank" rel="noopener">查看渲染图 ↗</a></div>
@@ -95,6 +120,7 @@ summary{cursor:pointer;color:#35556a;font-weight:600}details p{margin-top:9px}su
 </aside>
 </div>
 <details><summary>模型依据、演示假设与适用范围</summary>
+<p><b>场地与视觉。</b> 采用队友场地配置的 2.4 m 方场、两处启停区、二维码、转盘、两块三环板和障碍物。两批演示按任务码 452+321+254+312 运动，采用为本车臂展调整的理想停车点，时间为演示时长。扫码用 OpenCV，臂上相机按 640×360 仿真，接入本地 ONNX 模型时只从相机原图检测。模型输出用于观察，路线和抓放仍由几何脚本控制。图像未模拟真实镜头畸变，未做刚体碰撞或动力学求解。</p>
 <p><b>离线运动学。</b> 用 Fusion《整车》可见实体重建刚体运动，未接入主控。静态总装没有装配关节，保留主要机械结构，简化电路和紧固件。三角网格不会反映皮带变形、导轨间隙、夹持力、失步、惯性、负载和线束。各阶段时长用于展示，不代表实际节拍。</p>
 <p><b>抓放。</b> 从旧示教归位完成姿态开始，X 57923、Z 36145、达妙 −180°、第一槽 2500 µs、夹爪 1644 µs。用同圈差值按 X −122.522 mm/转、Z +80 mm/转换算。未测量安装零角和实车毫米基准，暂将第一槽对到模型中离云台最远的杯位，由放料点反推出达妙朝前约 −205.17°、齿条投影约 190.65 mm。物料底面取杯底，爪轴高度暂比底面高 107.5 mm。取料台高度随旧示教点推算。禁止将推算值当作实机标定。</p>
 <p><b>夹爪与料盘。</b> 夹爪 1644 µs 采用模型姿态，2133 µs 时爪指各内转约 39.3°，假设夹紧后物料随动。三槽演示假设下一件在原处补入。按实测 2500、1640、774 µs 分别对位，动画盘体两次各转约 120°，忽略装配偏差。手动拖动关节仅查看姿态，不推断物料接触，继续播放将回到原轨迹。</p>
@@ -103,5 +129,5 @@ summary{cursor:pointer;color:#35556a;font-weight:600}details p{margin-top:9px}su
 <p><b>料盘安装。</b> 机身穿过碳板开孔，安装耳落在碳板上表面。舵机输出轴朝上，圆舵盘直接连接料盘。外壳沿用装配中的近似件，紧固件为示意。依照网格，耳片下表面由 Y=72.32 移至板面 Y=80.32 mm，整个舵机、圆舵盘与料盘一起抬高约 8 mm。此修正只对齐仿真几何，没有更改实机 Z 读数。</p>
 <p><b>支撑间隔。</b> 按实车去掉多余的橙色支架。显示的是四个保留的紫色支撑在模型 Y=106.5 mm 处的网格截线与三只杯壁圆环之间的最小间隔，未做整车碰撞检测。旧取料 Z=6577 与后报下限 34500 冲突，回放保留提示。</p>
 </details>
-</main><script src="sim/three.min.js"></script><script src="sim/assembly.js"></script><script src="sim/rear.js"></script><script src="sim/wheel76.js"></script><script src="sim/motion.js"></script><script src="sim/viewer.js"></script>
+</main><script src="sim/three.min.js"></script><script src="sim/assembly.js"></script><script src="sim/rear.js"></script><script src="sim/wheel76.js"></script><script src="sim/motion.js"></script><script src="sim/qr452.js"></script><script src="sim/field.js"></script><script src="sim/arena.js"></script><script src="sim/viewer.js"></script>
 </body></html>

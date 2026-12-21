@@ -125,4 +125,31 @@ for(const key of ['wheel','rear']){
     assert.equal(K.sample(plan,plan.total).s.spread,0);
     assert.equal(K.sample(plan,plan.total).s.spin,key==='wheel'?360:0);
 }
-console.log('PASS 6 scenes, CAD rear assembly, 76 mm wheel, round bore, D shaft, kinematics and clearance checks');
+const field=require('../boards/sim/field.js');
+const race=field.plan();
+assert.equal(race.steps.filter(s=>s.name==='夹紧').length,24);
+assert.equal(race.steps.filter(s=>s.name==='释放').length,24);
+assert.equal(Object.keys(race.marks).length,8);
+const first=field.sample(race,0),last=field.sample(race,race.total);
+assert.equal(last.s.forward,first.s.forward);assert.equal(last.s.left,first.s.left);
+// 验证转盘、夹爪和料盘交接点连续，允许第二批在原料区补料时出现。
+for(const step of race.steps){
+    const before=field.sample(race,step.start-.000001),after=field.sample(race,step.start);
+    for(const [i,p] of before.blocks.entries()){
+        if(!p)continue;
+        assert(Math.hypot(...p.map((v,j)=>v-after.blocks[i][j]))<.01,step.name+' 物料跳变');
+    }
+    for(const q of [0,.5,1]){
+        const a=field.sample(race,step.start+step.duration*q);
+        const r=Math.hypot(a.p.f,a.p.l);
+        assert(r>=110.2&&r<286.75);
+        assert(a.wheels.every(Number.isFinite));
+        if(step.from.us!==step.to.us)assert(a.s.h>=205);
+    }
+}
+for(let i=0;i<3;i++){
+    const p=last.blocks[i],j=field.colors.lastIndexOf(field.colors[i]),q=last.blocks[j];
+    assert.equal(q[2]-p[2],76);
+    assert(Math.hypot(q[0]-p[0],q[1]-p[1])<.01);
+}
+console.log('PASS 7 scenes, 24 transfers, 2 batches, wheel and arm kinematics, all 3 stacks');

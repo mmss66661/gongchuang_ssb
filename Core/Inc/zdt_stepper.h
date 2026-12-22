@@ -10,8 +10,8 @@
 #define ZDT_POSITION_COUNTS_PER_REV     65536u
 #define ZDT_STATUS_ENABLED             0x01u
 #define ZDT_STATUS_AT_TARGET           0x02u
-#define ZDT_STATUS_STALL               0x04u
-#define ZDT_STATUS_STALL_PROTECTION    0x08u
+#define ZDT_STATUS_STALL               0x04u  /* 驱动器检测状态，单独出现时不判故障 */
+#define ZDT_STATUS_STALL_PROTECTION    0x08u  /* 驱动器已触发堵转保护 */
 #define ZDT_MOTOR_COUNT                 6u
 
 typedef struct

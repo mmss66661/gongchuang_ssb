@@ -2,7 +2,6 @@
 #include "robot_devices.h"
 #include "arm_calibration.h"
 #include "arm_encoder.h"
-#include "arm_demo.h"
 #include "calibration_store.h"
 #include "robot_config.h"
 #include "hwt101.h"
@@ -94,11 +93,11 @@ static void Motor(unsigned address, const char *label)
     char number[] = {(char)('0' + address), 0};
     Text(line, x, number, CYAN);
     ZDT_Feedback motor = ZDT_GetFeedback(address);
-    bool stalled = motor.online && (motor.flags & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION));
-    Text(line, x + 13, stalled ? "堵转" : label, stalled ? RED : WHITE);
+    Text(line, x + 13, label, WHITE);
     unsigned value = x + 63;
     if (!motor.queried) Text(line, value, "查询中", LABEL);
     else if (!motor.online) Text(line, value, "离线", RED);
+    else if (motor.flags & ZDT_STATUS_STALL_PROTECTION) Text(line, value, "保护", RED);
     else if (motor.flags & ZDT_STATUS_ENABLED) Text(line, value, "已使能", GREEN);
     else Text(line, value, "未使能", AMBER);
 }
@@ -366,58 +365,21 @@ static void CalibrationScreen(const CalView *cal)
     if (cal->notice) Text(8, 6, cal->notice, cal->page == CAL_DONE ? GREEN : AMBER);
 }
 
-static void DemoStatus(void)
-{
-    static const char *const stages[] = {
-        [DEMO_CHECK]="上电检查", [HOME_Z]="归位1 Z升降", [HOME_X]="归位2 X伸缩",
-        [HOME_TRAY]="归位3 料盘", [HOME_YAW]="归位4 达妙", [HOME_GRIP]="归位5 夹爪",
-        [LIFT_EMPTY]="抬升至64000", [APPROACH_PICK]="对准取料点", [LOWER_PICK]="下降取料",
-        [GRASP]="夹紧物料", [LIFT_LOAD]="带料抬升", [APPROACH_TRAY]="对准料盘",
-        [LOWER_TRAY]="下降放料", [DROP_LOAD]="张开放料", [CLEAR_TRAY]="抬升避让",
-        [NEXT_SLOT]="料盘换槽", [DEMO_READY]="等待下一件", [DEMO_FULL]="料盘已满"
-    };
-    const DemoView *demo = ArmDemo_View();
-    bool fault = demo->stage == DEMO_FAULT;
-    DemoStage stage = fault ? demo->failedStage : demo->stage;
-    Text(0, 5, fault ? "已停止" : "机械臂", fault ? RED : LABEL);
-    Text(0, 73, stages[stage], fault ? AMBER : CYAN);
-    if (fault)
-    {
-        Text(8, 5, demo->fault, RED);
-        Text(9, 5, "松手再按K8退出", LABEL);
-        return;
-    }
-    char value[32];
-    uint16_t deg = Servo_Commanded(SERVO_TRAY);
-    if (deg != SERVO_UNSET)
-        snprintf(value, sizeof(value), "料盘 %u US", (unsigned)Servo_PulseUs(SERVO_TRAY, deg));
-    else strcpy(value, "料盘 --");
-    Text(8, 5, value, WHITE);
-    snprintf(value, sizeof(value), "在车 %u/3", demo->loaded);
-    Text(8, 153, value, GREEN);
-    if (stage == DEMO_READY) Text(9, 5, "长按K7下一件  K8停止", GREEN);
-    else if (stage == DEMO_FULL) Text(9, 5, "三件完成  K8停止", GREEN);
-    else Text(9, 5, "K8 立即停止", AMBER);
-}
-
 void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t loaded,
                      const DisplayContent *content)
 {
     static const char *const actions[] = {"待机", "心跳", "急停", "移动", "转向", "取放", "显示"};
     for (unsigned i = 0; i < 10; ++i) screen[i].used = 0;
-    calibrationFrame = Calibration_Active() || ArmDemo_Active();
+    calibrationFrame = Calibration_Active();
     if (Calibration_Active())
     {
         CalibrationScreen(Calibration_View());
         return;
     }
-    if (!ArmDemo_Active())
-    {
-        Text(0, 5, "上位机", LABEL);
-        Text(0, 65, hostOnline ? "在线" : "离线", hostOnline ? GREEN : AMBER);
-        Text(0, 125, "任务", LABEL);
-        Text(0, 171, actions[command], WHITE);
-    }
+    Text(0, 5, "上位机", LABEL);
+    Text(0, 65, hostOnline ? "在线" : "离线", hostOnline ? GREEN : AMBER);
+    Text(0, 125, "任务", LABEL);
+    Text(0, 171, actions[command], WHITE);
 
     HWT101_Sample imu = HWT101_Read(HAL_GetTick());
     DmFeedback dm = DM_Read();
@@ -432,11 +394,6 @@ void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t load
     Joint(dm);
 
     EncoderRow(7);
-    if (ArmDemo_Active())
-    {
-        DemoStatus();
-        return;
-    }
     char value[24];
     if (command == CMD_UNKNOWN)
     {

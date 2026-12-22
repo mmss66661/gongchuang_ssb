@@ -168,7 +168,7 @@ const char *Operator_Prepare(const Transfer *job)
             return "look_out_of_range";
         ZDT_Feedback xf = ZDT_GetFeedback(ROBOT_X_ID), zf = ZDT_GetFeedback(ROBOT_Z_ID);
         if (!xf.online || !zf.online) return "look_no_feedback";
-        if ((xf.flags | zf.flags) & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) return "axis_stall";
+        if ((xf.flags | zf.flags) & ZDT_STATUS_STALL_PROTECTION) return "axis_stall";
         if (!(xf.flags & zf.flags & ZDT_STATUS_ENABLED)) return "axis_disabled";
         arm.camera = saved;
         arm.initialMatch = NearArmPhase(ROBOT_X_ID, current.x, saved.x, ARM_POINT_TOL) &&
@@ -220,7 +220,7 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
         case WAIT_AXIS:
             status = ZDT_PollFlags(axis->address, &flags);
             if (status != HAL_OK) break;
-            if (flags & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION))
+            if (flags & ZDT_STATUS_STALL_PROTECTION)
                 return Fail(reason, "axis_stall");
             if (arm.phase == CHECK_AXIS)
             {
@@ -297,7 +297,7 @@ const char *Operator_Service(void)
     {
         ZDT_Feedback xf = ZDT_GetFeedback(ROBOT_X_ID), zf = ZDT_GetFeedback(ROBOT_Z_ID);
         if (!xf.online || !zf.online) return "look_no_feedback";
-        if ((xf.flags | zf.flags) & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) return "axis_stall";
+        if ((xf.flags | zf.flags) & ZDT_STATUS_STALL_PROTECTION) return "axis_stall";
         if (!(xf.flags & zf.flags & ZDT_STATUS_ENABLED)) return "axis_disabled";
     }
     if (arm.look && arm.step >= 1)
@@ -373,7 +373,7 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
         case WAIT_AXIS:
             status = ZDT_PollFlags(id, &flags);
             if (status != HAL_OK) break;
-            if (flags & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) return Fail(reason, "axis_stall");
+            if (flags & ZDT_STATUS_STALL_PROTECTION) return Fail(reason, "axis_stall");
             if (!(flags & ZDT_STATUS_ENABLED)) return Fail(reason, "axis_disabled");
             if (arm.phase == CHECK_AXIS) arm.phase = READ_AXIS;
             else if (flags & ZDT_STATUS_AT_TARGET) arm.phase = VERIFY_AXIS;

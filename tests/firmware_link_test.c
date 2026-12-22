@@ -2,7 +2,6 @@
 #include "robot.h"
 #include "robot_devices.h"
 #include "robot_uart.h"
-#include "arm_demo.h"
 #include "arm_encoder.h"
 #include "arm_travel.h"
 #include "arm_calibration.h"
@@ -18,9 +17,12 @@
 static uint32_t tick;
 static uint8_t buttons;
 static uint16_t phase[7]={0,0,0,0,0,50300,48000};
+static uint8_t motorStatus[7];
 static int64_t counts[7];
 static int32_t offsets[7];
 static int32_t queued[5];
+static uint32_t driveReadyMs;
+static bool drivePending, displayedHostOnline;
 static unsigned rpm, servo, jog, stops;
 static bool saved, failStop, stale;
 static CameraPose pose;
@@ -38,12 +40,6 @@ DmFeedback DM_Read(void){return dm;}
 bool DM_Enable(void){dm.state=1;return true;}
 bool DM_Position(float p,float v){assert(v>0&&fabsf(p)<=dm.maxRad);dm.positionRad=p;return true;}
 bool DM_Stop(void){dm.state=0;return !failStop;}
-bool ArmDemo_Active(void){return false;}
-bool ArmDemo_Moving(void){return false;}
-void ArmDemo_Init(void){}
-void ArmDemo_Poll(bool busy){}
-bool ArmDemo_Stop(const char *s){return true;}
-const DemoView *ArmDemo_View(void){return NULL;}
 void RobotUart_Init(void){}
 void RobotUart_ServiceTx(void){}
 bool RobotUart_Read(RobotPort p,uint8_t *v){if(p!=HOST_PORT||!*rx)return false;*v=*rx++;return true;}
@@ -55,7 +51,7 @@ void Display_Init(void){}
 void Display_SetCounts(uint16_t a,uint16_t b){}
 HAL_StatusTypeDef Display_Poll(void){return HAL_OK;}
 HAL_StatusTypeDef Display_Write(const char *s,uint16_t a,uint16_t b){return HAL_OK;}
-void StatusDisplay_Poll(bool b,Command c,uint32_t id,uint8_t count){}
+void StatusDisplay_Poll(bool b,Command c,uint32_t id,uint8_t count){displayedHostOnline=b;}
 void HWT101_Reset(void){}
 void HWT101_Feed(uint8_t b,uint32_t ms){}
 void HWT101_SetMotion(bool b,uint32_t ms){}
@@ -80,8 +76,23 @@ bool ZDT_MonitorPoll(void){
     return false;
 }
 void ZDT_CancelRequest(void){}
-ZDT_Feedback ZDT_GetFeedback(uint8_t a){return (ZDT_Feedback){true,true,3,tick};}
-HAL_StatusTypeDef ZDT_PollFlags(uint8_t a,uint8_t *f){*f=3;return HAL_OK;}
+ZDT_Feedback ZDT_GetFeedback(uint8_t a)
+{
+    return (ZDT_Feedback){true,true,ZDT_STATUS_ENABLED | ZDT_STATUS_AT_TARGET | motorStatus[a],tick};
+}
+static void FinishDrive(void)
+{
+    if (!drivePending || tick<driveReadyMs) return;
+    for (int i=1;i<=4;i++) counts[i]+=lround(queued[i]*65536./3200);
+    drivePending=false;
+}
+HAL_StatusTypeDef ZDT_PollFlags(uint8_t a,uint8_t *f)
+{
+    FinishDrive();
+    *f=ZDT_GetFeedback(a).flags;
+    if (a<=4 && drivePending) *f &= ~ZDT_STATUS_AT_TARGET;
+    return HAL_OK;
+}
 HAL_StatusTypeDef ZDT_PollEnable(uint8_t a){return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){*p=counts[a];return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t a,int32_t p,uint16_t r,uint8_t acc){
@@ -102,10 +113,15 @@ HAL_StatusTypeDef ZDT_PollQueue(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint3
     assert(a>=1&&a<=4);queued[a]=d?-(int)n:(int)n;rpm=r;return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollSync(void){
-    for(int i=1;i<=4;i++)counts[i]+=lround(queued[i]*65536./3200);
+    drivePending=true;
+    FinishDrive();
     return HAL_OK;
 }
-HAL_StatusTypeDef ZDT_Stepper_Stop(uint8_t id){stops++;return HAL_OK;}
+HAL_StatusTypeDef ZDT_Stepper_Stop(uint8_t id){
+    if (!id) drivePending=false;
+    stops++;
+    return HAL_OK;
+}
 HAL_StatusTypeDef ZDT_Stepper_ReadPosition(uint8_t a,int64_t *p){return ZDT_PollPosition(a,p);}
 HAL_StatusTypeDef ZDT_Stepper_ReadFlags(uint8_t a,uint8_t *f){return ZDT_PollFlags(a,f);}
 HAL_StatusTypeDef ZDT_Stepper_QueueRelative(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n,bool b){return HAL_ERROR;}
@@ -182,14 +198,46 @@ static void CheckReferenceCapture(void)
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,-1234,32500));
 }
 
+static void CheckJogStallFlags(void)
+{
+    phase[ROBOT_Z_ID]=50000;
+    motorStatus[ROBOT_Z_ID]=ZDT_STATUS_STALL;
+    tap(128,9);
+    unsigned sent=jog, stopped=stops;
+    buttons=1;
+    poll(86);
+    assert(Calibration_View()->moving && jog>=sent+2 && stops==stopped);
+    motorStatus[ROBOT_Z_ID]|=ZDT_STATUS_STALL_PROTECTION;
+    sent=jog;
+    poll(8);
+    assert(!Calibration_View()->moving && jog==sent && stops==stopped+1);
+    assert(Calibration_View()->page==CAL_FAULT && Calibration_View()->faultCommand==0x3a);
+    buttons=0;
+    motorStatus[ROBOT_Z_ID]=0;
+    poll(8);
+    tap(128,9);tap(128,9);
+    assert(!Calibration_Active());
+}
+
 int main(void){
+    buttons=128;
     Robot_Init();poll(12);
+    buttons=0;poll(8);
+    assert(!Calibration_Active()&&!jog&&!servo&&!stops);
     CheckLimits();
     send(LOOK,1);expect("look_unset");assert(!jog&&!servo);
-    send("{\"t\":\"move\",\"id\":4,\"x\":1.9,\"y\":0}\n",45);
+    driveReadyMs=tick+1600;
+    send("{\"t\":\"move\",\"id\":4,\"x\":1.9,\"y\":0}\n",240);
+    assert(!displayedHostOnline && drivePending && !stops && !*tx);
+    poll(140);
     expect("move_done");expect("\"ok\":true");assert(rpm==74&&queued[1]==25465);
+    driveReadyMs=tick+9000;
+    send("{\"t\":\"move\",\"id\":7,\"x\":0.1,\"y\":0}\n",1600);
+    expect("\"reason\":\"timeout\"");
+    assert(!drivePending&&stops);
     send("{\"t\":\"move\",\"id\":4,\"x\":3.9,\"y\":0}\n",1);expect("duration_range");
     send("{\"t\":\"stop\",\"id\":8}\n",1);
+    motorStatus[ROBOT_X_ID]=motorStatus[ROBOT_Z_ID]=ZDT_STATUS_STALL;
     tap(128,9);tap(64,9);assert(Calibration_View()->page==CAL_CAMERA);
     tap(64,265);assert(saved&&pose.x==50300&&pose.z==48000);
     tap(128,9);tap(128,9);assert(!Calibration_Active());
@@ -200,7 +248,9 @@ int main(void){
     phase[5]=50000;phase[6]=40100;dm.positionRad=-2.8f;poll(12);
     send(LOOK,160);expect("\"stage\":\"look\"");assert(jog>0&&!servo&&Operator_Holding());
     assert(abs(phase[5]-pose.x)<=64&&abs(phase[6]-pose.z)<=64);
-    poll(60);expect("host_timeout");assert(!Operator_Holding()&&stops);
+    unsigned priorStops=stops;
+    poll(60);assert(!displayedHostOnline&&Operator_Holding()&&stops==priorStops);
+    send("{\"t\":\"stop\",\"id\":23}\n",1);expect("stop_done");assert(!Operator_Holding());
     phase[6]=64000-70;stale=true;poll(12);unsigned before=jog;
     send(LOOK,70);assert(jog==before+1&&!*tx);
     send("{\"t\":\"stop\",\"id\":21}\n",1);expect("stopped");stale=false;
@@ -208,6 +258,9 @@ int main(void){
     send(LOOK,160);expect("\"stage\":\"look\"");
     assert(abs((int)phase[6]-1400)<=ARM_POINT_TOL);
     send("{\"t\":\"stop\",\"id\":22}\n",2);expect("stop_done");
+    motorStatus[ROBOT_X_ID]|=ZDT_STATUS_STALL_PROTECTION;
+    poll(12);send(LOOK,2);expect("axis_stall");
+    motorStatus[ROBOT_X_ID]=ZDT_STATUS_STALL;
     phase[6]=15000;poll(12);send(LOOK,2);expect("look_out_of_range");
     send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":56,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
     expect("invalid_request");
@@ -236,6 +289,7 @@ int main(void){
     send(MOVE,2);expect("arm_uncalibrated");
 #endif
     CheckManualJog();
+    CheckJogStallFlags();
     CheckReferenceCapture();
-    puts("PASS firmware link, measured limits, jog and LOOK across zero");
+    puts("PASS idle boot, offline action completion, action timeout, measured limits and stall status");
 }

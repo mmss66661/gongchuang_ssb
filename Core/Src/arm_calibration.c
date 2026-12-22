@@ -54,8 +54,6 @@ static struct
     int reply;
     bool atTarget, wasBusy;
 } step;
-static bool stallPending;
-static uint32_t stallSince;
 static uint8_t referenced;
 static bool cameraConfirmed;
 static struct
@@ -80,7 +78,7 @@ static void SampleCamera(void)
     uint32_t xt, zt;
     int32_t zPosition;
     if (!dm.angleValid || !dm.positionMode || dm.state > 1 || !x.online || !z.online ||
-        ((x.flags | z.flags) & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) ||
+        ((x.flags | z.flags) & ZDT_STATUS_STALL_PROTECTION) ||
         !ArmEncoder_Sample(ROBOT_X_ID, &p.x, &xt) || !ArmEncoder_Sample(ROBOT_Z_ID, &p.z, &zt) ||
         !CameraPoseAllowed(p) || !ArmPhasePosition(ROBOT_Z_ID, p.z, &zPosition))
     {
@@ -120,6 +118,7 @@ static bool IsJogPage(void)
 
 void Calibration_Init(void)
 {
+    view = (CalView){.page = CAL_OFF};
     CalibrationStore_Load(&lift, &reach);
     ArmEncoder_Init();
     referenced = 0;
@@ -141,7 +140,6 @@ static void Page(CalPage page)
     captureRequested = false;
     verifyJog = false;
     verifyEnable = false;
-    stallPending = false;
     transaction = READ_FLAGS;
     keys.locked = true;
     keys.gesture = 0;
@@ -351,34 +349,6 @@ static void FinishCapture(int64_t counts)
     }
 }
 
-/* 04 是低速高电流的瞬时检测位。立即停止点动，等待松键，禁止自动续动。
- * 持续时间用两次有效状态帧的时间差计算，一次后台采样不会反复计时。 */
-static bool StallDetected(uint8_t flags, uint32_t sampledMs)
-{
-    if (!(flags & ZDT_STATUS_STALL))
-    {
-        if (stallPending) view.notice = NULL;
-        stallPending = false;
-        return false;
-    }
-    if (view.moving)
-    {
-        keys.locked = true;
-        if (!StopJog())
-        {
-            MotorFault(0x3a, flags, "停机发送失败");
-            return true;
-        }
-    }
-    if (!stallPending) stallSince = sampledMs;
-    stallPending = true;
-    view.positionValid = false;
-    captureRequested = false;
-    view.notice = "低速高流暂停取点";
-    if (sampledMs - stallSince >= SETTLE_MS) MotorFault(0x3a, flags, "持续低速高流");
-    return true;
-}
-
 static void HandleFlags(uint8_t flags, uint32_t now)
 {
     view.enabled = (flags & ZDT_STATUS_ENABLED) != 0;
@@ -393,7 +363,6 @@ static void HandleFlags(uint8_t flags, uint32_t now)
         return;
     }
     verifyEnable = false;
-    if (StallDetected(flags, now)) return;
     lastReadMs = now;
     if (captureRequested && !view.enabled)
     {
@@ -569,7 +538,7 @@ static void ServiceAxis(uint32_t now)
 
 static void BeginJog(uint32_t now, uint8_t motorDirection)
 {
-    if (!view.enabled || stallPending || now - lastReadMs > 150u || captureRequested || verifyEnable)
+    if (!view.enabled || now - lastReadMs > 150u || captureRequested || verifyEnable)
     {
         keys.locked = true;
         return;
@@ -834,16 +803,7 @@ static void CheckReference(ArmAxis *axis)
     ZDT_Feedback feedback = ZDT_GetFeedback(axis->address);
     if (feedback.online && (feedback.flags & ZDT_STATUS_ENABLED) &&
         !(feedback.flags & ZDT_STATUS_STALL_PROTECTION))
-    {
-        if (measuring)
-        {
-            /* 点动页面由前台查询处理；录入和复核页面使用后台状态帧。 */
-            if (view.page != CAL_HIGH && StallDetected(feedback.flags, feedback.updatedMs))
-                keys.locked = true;
-            return;
-        }
-        if (!(feedback.flags & ZDT_STATUS_STALL)) return;
-    }
+        return;
     axis->zeroMm = NAN;
     ArmEncoder_ClearReference(axis->address);
     referenced &= ~bit;

@@ -98,7 +98,5 @@ typedef struct
     float yawDeg;
 } CameraPose;
 #define ARM_POINT_TOL             64
-#define ARM_POWER_WAIT_MS        6000u
-#define ARM_STAGE_LIMIT_MS      25000u
 
 #endif

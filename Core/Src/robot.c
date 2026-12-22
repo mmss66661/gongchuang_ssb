@@ -7,7 +7,6 @@
 #include "robot_config.h"
 #include "robot_devices.h"
 #include "arm_calibration.h"
-#include "arm_demo.h"
 #include "servo.h"
 #include "robot_uart.h"
 #include "gpio.h"
@@ -19,7 +18,7 @@
 static char line[PROTOCOL_LINE_MAX + 1u];
 static unsigned lineLength;
 static bool discardLine, txFault;
-static bool watching;
+static bool hostOnline;
 static uint32_t lastHostMs;
 static bool displayPending;
 static uint32_t displayId;
@@ -82,16 +81,8 @@ static void Fail(Command type, uint32_t id, const char *stage, const char *reaso
 
 static bool Stop(uint32_t mech, const char *reason)
 {
-    if (ArmDemo_Active())
-    {
-        if (!mech) watching = false;
-        return ArmDemo_Stop(strcmp(reason, "stopped") == 0 ? "串口停止" : "上位机通信异常");
-    }
     if (Calibration_Active())
-    {
-        if (!mech) watching = false;
         return Calibration_Abort();
-    }
     bool drive = !mech || mech == ROBOT_CHASSIS_ID;
     bool arm = !mech || mech == ROBOT_OPERATOR_ID;
     bool ok = true;
@@ -104,15 +95,21 @@ static bool Stop(uint32_t mech, const char *reason)
         Fail(active.type, active.id, Stage(), ok ? reason : "stop_failed");
         active.type = CMD_UNKNOWN;
     }
-    if (!mech) watching = false;
     if (!ok) Send("mcu_error", NULL, false, "\"reason\":\"stop_failed\"");
     return ok;
 }
 
+static bool HostControlsMotion(void)
+{
+    return active.type != CMD_UNKNOWN || Operator_Holding();
+}
+
 static void LinkFault(const char *reason)
 {
-    if (!watching) return;
-    Stop(0, reason);
+    bool moving = HostControlsMotion();
+    if (!hostOnline && !moving) return;
+    if (moving) Stop(0, reason);
+    hostOnline = false;
     char data[64];
     snprintf(data, sizeof(data), "\"reason\":\"%s\"", reason);
     Send("mcu_error", NULL, false, data);
@@ -145,7 +142,7 @@ static const char *PrepareTransfer(const Request *request)
 static void Dispatch(const Request *request)
 {
     lastHostMs = HAL_GetTick();
-    watching = true;
+    hostOnline = true;
     const char *kind = Protocol_Event(request->type);
     switch (request->type)
     {
@@ -193,11 +190,6 @@ static void Dispatch(const Request *request)
     if (GPIO_ReadKeys() & (1u << 7))
     {
         Fail(request->type, request->id, "dispatch", "key_stop");
-        return;
-    }
-    if (ArmDemo_Active())
-    {
-        Fail(request->type, request->id, "dispatch", "arm_demo_active");
         return;
     }
     if (Calibration_Active())
@@ -357,7 +349,6 @@ void Robot_Init(void)
     RobotUart_Init();
     DM_Init();
     Display_Init();
-    ArmDemo_Init();
 }
 
 void Robot_Poll(void)
@@ -367,11 +358,6 @@ void Robot_Poll(void)
     {
         txFault = false;
         LinkFault("tx_overflow");
-    }
-    if (watching && HAL_GetTick() - lastHostMs >= ROBOT_WATCHDOG_MS)
-    {
-        LinkFault("host_timeout");
-        if (lineLength) discardLine = true;
     }
     if (RobotUart_LostData(HOST_PORT))
     {
@@ -384,9 +370,8 @@ void Robot_Poll(void)
     }
 
     DM_Poll();
-    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving ||
-                     ArmDemo_Moving(), HAL_GetTick());
-    /* 限制单轮工作量，连续输入时也能运行看门狗和动作状态机。 */
+    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving, HAL_GetTick());
+    /* 限制单轮工作量，连续输入时也能运行本地动作状态机。 */
     uint8_t byte;
     for (unsigned i = 0; i < 256 && RobotUart_Read(IMU_PORT, &byte); ++i)
     {
@@ -396,31 +381,20 @@ void Robot_Poll(void)
     {
         HostByte(byte);
     }
-    if ((active.type != CMD_UNKNOWN || Operator_Holding()) && (GPIO_ReadKeys() & (1u << 7)))
+    /* 心跳沉默只改变首页在线状态。动作自身的期限由 PollAction 检查。 */
+    if (hostOnline && HAL_GetTick() - lastHostMs >= ROBOT_HOST_ONLINE_MS)
+        hostOnline = false;
+    if (HostControlsMotion() && (GPIO_ReadKeys() & (1u << 7)))
     {
         Stop(0, "key_stop");
         Calibration_Poll(false, true);
         return;
     }
     bool monitorBusy = ZDT_MonitorPoll();
-    if (ArmDemo_Active())
-    {
-        ArmDemo_Poll(monitorBusy);
-        unsigned loaded = ArmDemo_View()->loaded;
-        if (loaded > deck.count)
-        {
-            deck.count = loaded;
-            deck.picked = loaded;
-            Display_SetCounts(deck.picked, deck.placed);
-        }
-    }
-    else
-    {
-        Calibration_Poll(active.type == CMD_UNKNOWN, monitorBusy);
-        if (!Calibration_Active()) PollAction(monitorBusy);
-    }
+    Calibration_Poll(!HostControlsMotion(), monitorBusy);
+    if (!Calibration_Active()) PollAction(monitorBusy);
     Servo_Poll();
-    StatusDisplay_Poll(watching, active.type, active.id, deck.count);
+    StatusDisplay_Poll(hostOnline, active.type, active.id, deck.count);
     HAL_StatusTypeDef lcd = Display_Poll();
     if (displayPending && lcd != HAL_BUSY)
     {

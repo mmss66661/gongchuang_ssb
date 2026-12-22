@@ -61,7 +61,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/robot_devices.c
     Core/Src/arm_calibration.c
     Core/Src/arm_encoder.c
-    Core/Src/arm_demo.c
     Core/Src/calibration_store.c
     Core/Src/robot_uart.c
     Core/Src/display.c

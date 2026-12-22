@@ -29,10 +29,6 @@
 /* USART1 的电机地址与上位机的 mech 编号分属两套协议。 */
 #define ROBOT_X_ID                5u  /* 齿轮齿条伸缩 */
 #define ROBOT_Z_ID                6u  /* 同步带升降 */
-/* 待实测行程。旧取料高度与后报的 Z 下限冲突，标定版本上电待机。 */
-#ifndef ROBOT_POWERUP_DEMO
-#define ROBOT_POWERUP_DEMO        0
-#endif
 #if !((ROBOT_Z_ID == 5 && ROBOT_X_ID == 6) || (ROBOT_Z_ID == 6 && ROBOT_X_ID == 5))
 #error "Arm motors must have distinct addresses 5 and 6"
 #endif
@@ -44,7 +40,7 @@
 
 #define ROBOT_CHASSIS_ID          3u
 #define ROBOT_OPERATOR_ID         5u
-#define ROBOT_WATCHDOG_MS         1000u
+#define ROBOT_HOST_ONLINE_MS      1000u  /* 仅用于首页在线标记 */
 /* 留出停机和回包时间，上位机分别在 8 s / 25 s 超时。 */
 #define ROBOT_DRIVE_TIMEOUT_MS    7800u
 #define ROBOT_OPERATOR_TIMEOUT_MS 24800u

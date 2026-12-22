@@ -18,6 +18,7 @@ static uint32_t tick;
 static uint8_t buttons;
 static uint16_t phase[7]={0,0,0,0,0,50300,48000};
 static uint8_t motorStatus[7];
+static int32_t xJogBias;
 static int64_t counts[7];
 static int32_t offsets[7];
 static int32_t queued[5];
@@ -111,6 +112,7 @@ HAL_StatusTypeDef ZDT_PollJog(uint8_t a,uint8_t d,uint16_t n){
     if(a==ROBOT_Z_ID)liftMoves++;
     if(!stale){
         int32_t delta=(d?-1:1)*lround(n*65536./3200);
+        if(a==ROBOT_X_ID)delta+=xJogBias;
         phase[a]+=delta;
         counts[a]+=delta;
     }
@@ -301,6 +303,19 @@ static void CheckPlanarArm(void)
     assert(servo==savedServo+1 && jog==savedJog && stops==savedStops &&
            liftMoves==savedLift && wheelMoves==savedWheels && trayMoves==savedTray &&
            phase[ROBOT_X_ID]==40285 && phase[ROBOT_Z_ID]==35085);
+
+    /* 实机从 64165 指向 63550，曾因到达 63519 时超过脉冲预计点而误停。 */
+    phase[ROBOT_X_ID]=64165;
+    xJogBias=-73;
+    poll(12);
+    send("{\"t\":\"actuate\",\"id\":81,\"mech\":5,\"code\":56,\"params\":{\"x\":63550,\"y\":101.9,\"z\":35085}}\n",140);
+    expect("plane_aligned");
+    assert(phase[ROBOT_X_ID]==63519 && phase[ROBOT_Z_ID]==35085);
+    xJogBias=-200;
+    send("{\"t\":\"actuate\",\"id\":82,\"mech\":5,\"code\":56,\"params\":{\"x\":63000,\"y\":101.9,\"z\":35085}}\n",140);
+    expect("axis_overshoot");
+    assert(phase[ROBOT_Z_ID]==35085 && wheelMoves==savedWheels && trayMoves==savedTray);
+    xJogBias=0;
 }
 
 int main(void){

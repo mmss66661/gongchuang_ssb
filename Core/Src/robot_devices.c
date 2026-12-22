@@ -533,9 +533,13 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
                 int sign = arm.expectedPhase > arm.startPhase ? 1 : -1;
                 int travel = (position - arm.startPhase) * sign;
                 int residual = (position - arm.expectedPhase) * sign;
-                if (travel < -ARM_POINT_TOL || residual > ARM_POINT_TOL)
-                    return Fail(reason, "look_wrong_direction");
-                if (travel <= 0 || abs(residual) > ARM_POINT_TOL) arm.verified = 0;
+                bool atFinalTarget = abs(position - targetPosition) <= ARM_POINT_TOL;
+                if (travel < -ARM_POINT_TOL) return Fail(reason, "look_wrong_direction");
+                /* 脉冲向目标内侧取整。越过预计脉冲终点但落在最终容差内，仍可到位。 */
+                if (residual > ARM_POINT_TOL && !atFinalTarget)
+                    return Fail(reason, "axis_overshoot");
+                if (travel <= 0 || (!atFinalTarget && abs(residual) > ARM_POINT_TOL))
+                    arm.verified = 0;
                 else ++arm.verified;
                 if (arm.verified < 2)
                 {

@@ -26,6 +26,7 @@ static uint32_t driveReadyMs;
 static bool drivePending, displayedHostOnline;
 static unsigned rpm, servo, jog, stops;
 static unsigned liftMoves, wheelMoves, trayMoves;
+static unsigned yawWrites;
 static bool saved, failStop, stale;
 static CameraPose pose;
 static DmFeedback dm={.online=true,.angleValid=true,.positionMode=true,.state=1,.positionRad=-3.14f,.maxRad=12.5f};
@@ -40,7 +41,12 @@ void DM_Init(void){}
 void DM_Poll(void){++dm.sequence;}
 DmFeedback DM_Read(void){return dm;}
 bool DM_Enable(void){dm.state=1;return true;}
-bool DM_Position(float p,float v){assert(v>0&&fabsf(p)<=dm.maxRad);dm.positionRad=p;return true;}
+bool DM_Position(float p,float v){
+    assert(v>0&&fabsf(p)<=dm.maxRad);
+    dm.positionRad=p;
+    yawWrites++;
+    return true;
+}
 bool DM_Stop(void){dm.state=0;return !failStop;}
 void RobotUart_Init(void){}
 void RobotUart_ServiceTx(void){}
@@ -112,7 +118,7 @@ HAL_StatusTypeDef ZDT_PollJog(uint8_t a,uint8_t d,uint16_t n){
     if(a==ROBOT_Z_ID)liftMoves++;
     if(!stale){
         int32_t delta=(d?-1:1)*lround(n*65536./3200);
-        if(a==ROBOT_X_ID)delta+=xJogBias;
+        if(a==ROBOT_X_ID){delta+=xJogBias;xJogBias=0;}
         phase[a]+=delta;
         counts[a]+=delta;
     }
@@ -311,12 +317,98 @@ static void CheckPlanarArm(void)
     send("{\"t\":\"actuate\",\"id\":81,\"mech\":5,\"code\":56,\"params\":{\"x\":63550,\"y\":101.9,\"z\":35085}}\n",140);
     expect("plane_aligned");
     assert(phase[ROBOT_X_ID]==63519 && phase[ROBOT_Z_ID]==35085);
+    savedJog=jog;
+    savedStops=stops;
     xJogBias=-200;
     send("{\"t\":\"actuate\",\"id\":82,\"mech\":5,\"code\":56,\"params\":{\"x\":63000,\"y\":101.9,\"z\":35085}}\n",140);
-    expect("axis_overshoot");
+    expect("plane_aligned");
+    assert(jog==savedJog+2 && stops==savedStops &&
+           abs((int)phase[ROBOT_X_ID]-63000)<=ARM_POINT_TOL);
     assert(phase[ROBOT_Z_ID]==35085 && wheelMoves==savedWheels && trayMoves==savedTray);
     xJogBias=0;
 }
+
+static void CheckLongJog(void)
+{
+    send("{\"t\":\"stop\",\"id\":83}\n",2);
+    lift.minMm=NAN;
+    phase[ROBOT_Z_ID]=45000;
+    tap(128,9);
+    unsigned beforeJog=jog, beforeStop=stops;
+    buttons=1;
+    stale=true;
+    poll(1200);
+    /* 无到位反馈就等候；超过五秒也不额外停机或重发点动。 */
+    assert(Calibration_View()->moving && jog==beforeJog+1 && stops==beforeStop);
+    buttons=0;
+    poll(8);
+    stale=false;
+    assert(!Calibration_View()->moving && stops==beforeStop+1);
+    tap(128,9);tap(128,9);
+}
+
+static void CheckPositiveLook(void)
+{
+    assert(!Calibration_Active());
+    dm.state=1;
+    dm.positionRad=89.122f/57.29577951f;
+    phase[ROBOT_X_ID]=63519;
+    phase[ROBOT_Z_ID]=35083;
+    poll(12);
+    tap(128,9);tap(64,9);
+    assert(Calibration_View()->page==CAL_CAMERA);
+    tap(64,265);
+    assert(Calibration_CameraReady() && fabsf(pose.yawDeg-89.122f)<.01f);
+    tap(128,9);tap(128,9);
+
+    unsigned beforeJog=jog, beforeYaw=yawWrites;
+    for (int i=0;i<3;i++){
+        send(LOOK,60);expect("\"stage\":\"look\"");
+        assert(jog==beforeJog && yawWrites==beforeYaw && Operator_Holding());
+    }
+
+    send("{\"t\":\"stop\",\"id\":84}\n",2);
+    phase[ROBOT_X_ID]-=200;
+    poll(12);
+    send(LOOK,3);expect("look_pose_required");
+    assert(jog==beforeJog && yawWrites==beforeYaw);
+}
+
+#ifdef TEST_GEOMETRY
+static void CheckRingRoundTrip(void)
+{
+    static const float targets[][2] = {{.177f,.030f},{.180f,.000f},{.177f,-.030f}};
+    lift.mmPerRev=160;lift.zeroMm=0;lift.minMm=4;lift.maxMm=90;
+    reach.mmPerRev=-240;reach.zeroMm=130;reach.minMm=128;reach.maxMm=190;
+    offsets[ROBOT_X_ID]=63000;
+    offsets[ROBOT_Z_ID]=33300;
+    for (uint8_t id=5;id<=6;++id){
+        phase[id]=50000;
+        counts[id]=(int32_t)phase[id]-offsets[id];
+        ArmEncoder_SetReference(id,offsets[id]);
+    }
+    dm.positionRad=-3.14159265f;
+    dm.state=1;
+    poll(12);
+    unsigned savedWheels=wheelMoves;
+    for (int pass=0;pass<2;++pass){
+        for (unsigned slot=0;slot<3;++slot){
+            char command[150], expected[28];
+            snprintf(command,sizeof(command),
+                     "{\"t\":\"actuate\",\"id\":%u,\"mech\":5,\"code\":%u,"
+                     "\"params\":{\"x\":%.3f,\"y\":%.3f,\"z\":0}}\n",
+                     90u+3u*pass+slot,pass?52u:53u,targets[slot][0],targets[slot][1]);
+            send(command,250);
+            expect(pass?"\"stage\":\"placed\"":"\"stage\":\"loaded\"");
+            snprintf(expected,sizeof(expected),"\"slot\":%u",slot);
+            expect(expected);
+            snprintf(expected,sizeof(expected),"\"count\":%u",pass?2u-slot:slot+1u);
+            expect(expected);
+        }
+    }
+    assert(wheelMoves==savedWheels);
+}
+#endif
 
 int main(void){
     buttons=128;
@@ -365,8 +457,10 @@ int main(void){
     expect("invalid_request");
     send(FETCH,1);expect("arm_uncalibrated");
 #ifdef TEST_GEOMETRY
+    CheckRingRoundTrip();
+    send("{\"t\":\"stop\",\"id\":96}\n",2);
     /* 模拟一份落在新物理行程内的毫米标定，驱动器零点与机械端点不同。 */
-    lift.zeroMm=43;lift.minMm=42;lift.maxMm=90;
+    lift.mmPerRev=80;lift.zeroMm=43;lift.minMm=42;lift.maxMm=90;
     reach.mmPerRev=-240;reach.zeroMm=130;reach.minMm=128;reach.maxMm=190;
     offsets[5]=63000;offsets[6]=33300;
     phase[5]=50000;phase[6]=50000;
@@ -375,9 +469,12 @@ int main(void){
         ArmEncoder_SetReference(id,offsets[id]);
     }
     poll(12);
-    send(MOVE,135);expect("\"stage\":\"moved\"");assert(!servo);
+    unsigned beforeMoveServo=servo;
+    send(MOVE,135);expect("\"stage\":\"moved\"");assert(servo==beforeMoveServo);
     assert(abs((int)counts[6]-13926)<20);
+    unsigned beforeTransferServo=servo;
     failStop=true;send(FETCH,190);expect("\"stage\":\"retract\"");expect("\"committed\":true");expect("\"count\":1");
+    assert(servo>beforeTransferServo);
     failStop=false;send("{\"t\":\"ping\",\"id\":40}\n",1);expect("\"last_id\":12");expect("\"count\":1");
     send(MOVE,130);expect("\"stage\":\"moved\"");
     tap(128,8);assert(!Operator_Holding()&&!Calibration_Active());
@@ -393,5 +490,7 @@ int main(void){
     CheckCadReferences();
     tap(128,9);tap(128,9);
     CheckPlanarArm();
-    puts("PASS startup, link, calibration, planar alignment and grip-only opening");
+    CheckLongJog();
+    CheckPositiveLook();
+    puts("PASS link, continuous jog, measured-position correction and repeat look without motion");
 }

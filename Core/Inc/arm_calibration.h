@@ -29,8 +29,6 @@ typedef struct
     uint16_t jogRpm;
     uint8_t faultCommand;
     int faultData;      /* -1 表示没有匹配的回包 */
-    int32_t jogExpected; /* 故障时的有符号单步计数，0 表示没有位移诊断 */
-    int64_t jogMeasured;
     int32_t tenthsMm;
     const char *notice;
 } CalView;

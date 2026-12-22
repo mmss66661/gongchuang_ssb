@@ -70,8 +70,7 @@ static inline bool CameraPoseAllowed(CameraPose pose)
     return ArmPhaseTargetAllowed(ROBOT_X_ID, pose.x) &&
            ArmPhasePosition(ROBOT_Z_ID, pose.z, &z) &&
            ArmPositionAllowed(ROBOT_Z_ID, z, ARM_LIMIT_MARGIN) && z >= ARM_CAMERA_MIN_Z &&
-           isfinite(pose.yawDeg) && pose.yawDeg >= ARM_CAMERA_YAW_MIN &&
-           pose.yawDeg <= ARM_CAMERA_YAW_MAX;
+           isfinite(pose.yawDeg);
 }
 
 /* 首步微调，长按分段快移，终点前留一段低速行程。 */

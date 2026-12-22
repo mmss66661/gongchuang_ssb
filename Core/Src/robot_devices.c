@@ -43,7 +43,8 @@ static struct
     ArmPose source, dest;
     CameraPose camera;
     bool look, plane, openOnly, holding, initialMatch;
-    int32_t expectedPhase, startPhase;
+    int32_t startPhase, lastPosition;
+    uint8_t stepDirection;
     int64_t axisCounts;
     uint16_t pulses;
     unsigned settled, verified;
@@ -90,6 +91,11 @@ static bool NearArmPhase(uint8_t id, uint16_t actual, uint16_t target, int toler
     return ArmPhasePosition(id, actual, &measuredPosition) &&
            ArmPhasePosition(id, target, &targetPosition) &&
            abs(measuredPosition - targetPosition) <= tolerance;
+}
+
+static bool InCameraReturnArc(float yaw)
+{
+    return InRange(yaw, ARM_CAMERA_YAW_MIN, ARM_CAMERA_YAW_MAX);
 }
 
 /* 平面调试只读取 Z，并要求 Z 已使能且停在自己的目标位置。 */
@@ -265,6 +271,7 @@ const char *Operator_Prepare(const Transfer *job)
 {
     if (job->code >= OP_PLANE_ALIGN) return PreparePlane(job);
     bool tool = job->code == OP_MOVE, look = Operator_IsLook(job);
+    bool atSavedPose = false;
     CameraPose saved = {0};
     if (look)
     {
@@ -297,10 +304,14 @@ const char *Operator_Prepare(const Transfer *job)
         if (!xf.online || !zf.online) return "look_no_feedback";
         if ((xf.flags | zf.flags) & ZDT_STATUS_STALL_PROTECTION) return "axis_stall";
         if (!(xf.flags & zf.flags & ZDT_STATUS_ENABLED)) return "axis_disabled";
+        atSavedPose = NearArmPhase(ROBOT_X_ID, current.x, saved.x, ARM_POINT_TOL) &&
+                      NearArmPhase(ROBOT_Z_ID, current.z, saved.z, ARM_POINT_TOL) &&
+                      fabsf(current.yawDeg - saved.yawDeg) <= ARM_YAW_TOL_DEG;
+        /* 已在拍照位时只复核当前位置。异位自动回位沿用已验证的旧路径。 */
+        if (!atSavedPose &&
+            (!InCameraReturnArc(current.yawDeg) || !InCameraReturnArc(saved.yawDeg)))
+            return "look_pose_required";
         arm.camera = saved;
-        arm.initialMatch = NearArmPhase(ROBOT_X_ID, current.x, saved.x, ARM_POINT_TOL) &&
-                           NearArmPhase(ROBOT_Z_ID, current.z, saved.z, ARM_POINT_TOL) &&
-                           fabsf(current.yawDeg - saved.yawDeg) <= ARM_YAW_TOL_DEG;
     }
     else
     {
@@ -321,6 +332,7 @@ const char *Operator_Prepare(const Transfer *job)
             return "target_out_of_range";
     }
     arm.look = look;
+    arm.initialMatch = atSavedPose;
     arm.plane = false;
     arm.holding = false;
     arm.verified = arm.settled = arm.stableFrames = 0;
@@ -431,8 +443,9 @@ const char *Operator_Service(void)
         return "axis_out_of_range";
     DmFeedback dm = DM_Read();
     if (!dm.angleValid || !dm.positionMode || dm.state > 1) return "yaw_feedback";
-    if (arm.look && !InRange(dm.positionRad * RAD_TO_DEG, ARM_CAMERA_YAW_MIN - ARM_YAW_TOL_DEG,
-                            ARM_CAMERA_YAW_MAX + ARM_YAW_TOL_DEG)) return "yaw_out_of_range";
+    if (arm.look && !arm.initialMatch &&
+        !InRange(dm.positionRad * RAD_TO_DEG, ARM_CAMERA_YAW_MIN - ARM_YAW_TOL_DEG,
+                 ARM_CAMERA_YAW_MAX + ARM_YAW_TOL_DEG)) return "yaw_out_of_range";
     if (arm.look)
     {
         ZDT_Feedback xf = ZDT_GetFeedback(ROBOT_X_ID), zf = ZDT_GetFeedback(ROBOT_Z_ID);
@@ -529,18 +542,18 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
                 (id == ROBOT_Z_ID && position < ARM_CAMERA_MIN_Z)) return Fail(reason, "look_out_of_range");
             if (arm.phase == VERIFY_AXIS)
             {
-                /* 短步可能比到位容差还小。必须看到实际位移，避免旧反馈触发重复 FD。 */
-                int sign = arm.expectedPhase > arm.startPhase ? 1 : -1;
-                int travel = (position - arm.startPhase) * sign;
-                int residual = (position - arm.expectedPhase) * sign;
-                bool atFinalTarget = abs(position - targetPosition) <= ARM_POINT_TOL;
-                if (travel < -ARM_POINT_TOL) return Fail(reason, "look_wrong_direction");
-                /* 脉冲向目标内侧取整。越过预计脉冲终点但落在最终容差内，仍可到位。 */
-                if (residual > ARM_POINT_TOL && !atFinalTarget)
-                    return Fail(reason, "axis_overshoot");
-                if (travel <= 0 || (!atFinalTarget && abs(residual) > ARM_POINT_TOL))
-                    arm.verified = 0;
+                /* 到位标志配合两次稳定的 31 读数。以实际位置重算下一步，
+                 * 不按某一段的预计位移判过冲，也不从未变化的反馈重发 FD。 */
+                int32_t travel = position - arm.startPhase;
+                if (arm.stepDirection == ZDT_MOTOR_DIR_CCW) travel = -travel;
+                int32_t minimum = (int32_t)((uint32_t)arm.pulses * ZDT_POSITION_COUNTS_PER_REV /
+                                            (2u * ZDT_PULSES_PER_REVOLUTION));
+                if (minimum > ARM_POINT_TOL / 2) minimum = ARM_POINT_TOL / 2;
+                if (travel < minimum) arm.verified = 0;
+                else if (!arm.verified || abs(position - arm.lastPosition) > ARM_POINT_TOL / 2)
+                    arm.verified = 1;
                 else ++arm.verified;
+                arm.lastPosition = position;
                 if (arm.verified < 2)
                 {
                     arm.phase = WAIT_AXIS;
@@ -560,16 +573,14 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
             unsigned n = (unsigned)(abs(error)-24) * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV;
             unsigned limit = arm.plane ? 32u : ARM_JOG_FAST_PULSES;
             arm.pulses = (uint16_t)(n > limit ? limit : n);
-            int delta = arm.pulses * ZDT_POSITION_COUNTS_PER_REV / ZDT_PULSES_PER_REVOLUTION;
             arm.startPhase = position;
             arm.verified = 0;
-            arm.expectedPhase = position + (error > 0 ? delta : -delta);
+            arm.stepDirection = error > 0 ? ZDT_MOTOR_DIR_CW : ZDT_MOTOR_DIR_CCW;
             arm.phase = COMMAND_AXIS;
             break;
         }
         case COMMAND_AXIS:
-            status = ZDT_PollJog(id, arm.expectedPhase > arm.startPhase ? ZDT_MOTOR_DIR_CW :
-                                 ZDT_MOTOR_DIR_CCW, arm.pulses);
+            status = ZDT_PollJog(id, arm.stepDirection, arm.pulses);
             if (status == HAL_TIMEOUT) status = HAL_OK;
             if (status == HAL_OK) arm.phase = WAIT_AXIS;
             break;
@@ -595,7 +606,18 @@ static HAL_StatusTypeDef MoveTool(const char **reason)
             case 4: status = CameraAxis(ROBOT_Z_ID, arm.camera.z, false, reason); break;
             case 5: status = CameraAxis(ROBOT_X_ID, arm.camera.x, true, reason); break;
             case 6: status = CameraAxis(ROBOT_Z_ID, arm.camera.z, true, reason); break;
-            case 7: status = TurnTo(arm.camera.yawDeg * DEG_TO_RAD, reason); break;
+            case 7:
+            {
+                if (!arm.initialMatch)
+                    status = TurnTo(arm.camera.yawDeg * DEG_TO_RAD, reason);
+                else
+                {
+                    DmFeedback dm = DM_Read();
+                    status = fabsf(dm.positionRad * RAD_TO_DEG - arm.camera.yawDeg) <= ARM_YAW_TOL_DEG
+                             ? HAL_OK : Fail(reason, "look_drift");
+                }
+                break;
+            }
             default: return Fail(reason, "look_state");
         }
     }

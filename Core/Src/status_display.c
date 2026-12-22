@@ -325,7 +325,7 @@ static void CalibrationScreen(const CalView *cal)
             }
             else Text(4, 116, cal->moving ? "点动中" : "已停止", cal->moving ? AMBER : LABEL);
             Text(5, 6, z ? "K1 上升   K2 下降" : "K3 伸出   K4 收回", WHITE);
-            Text(6, 6, "松手停止 最长五秒", LABEL);
+            Text(6, 6, "松手停止", LABEL);
             Text(7, 6, !cal->enabled ? "K7 使能" :
                  cal->page == CAL_CAD_REFERENCE ? "K7 确认 CAD 基准" : "K7 记录毫米标定点", GREEN);
             if (!cal->notice)
@@ -350,19 +350,9 @@ static void CalibrationScreen(const CalView *cal)
                 Text(4, 6, value, LABEL);
                 if (cal->faultData >= 0)
                     snprintf(value, sizeof(value), "返回 %02X", (unsigned)cal->faultData);
-                else if (cal->jogExpected) strcpy(value, "返回 超时");
                 else if (cal->faultCommand == 0xfd) strcpy(value, "返回 异常");
                 else strcpy(value, "返回 --");
                 Text(4, 119, value, AMBER);
-            }
-            if (cal->jogExpected)
-            {
-                snprintf(value, sizeof(value), "预期计数 %ld", (long)cal->jogExpected);
-                Text(5, 6, value, WHITE);
-                if (cal->jogMeasured > INT32_MAX || cal->jogMeasured < INT32_MIN)
-                    strcpy(value, "实测计数 超出范围");
-                else snprintf(value, sizeof(value), "实测计数 %ld", (long)cal->jogMeasured);
-                Text(6, 6, value, CYAN);
             }
             Text(7, 6, "K7 返回选轴", LABEL);
             break;

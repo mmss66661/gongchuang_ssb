@@ -17,7 +17,6 @@
 #define KEY_OK          (1u << 6)  /* K7 */
 #define KEY_BACK        (1u << 7)  /* K8 */
 #define JOG_DELAY_MS    160u
-#define MAX_HOLD_MS     5000u
 #define SETTLE_MS       200u
 #define JOG_NOISE        32   /* 编码计数，与取点稳定判据一致 */
 #define JOG_STABLE_MS    35u
@@ -51,8 +50,7 @@ static bool verifyJog, verifyEnable;
 static struct
 {
     int32_t expected;
-    int reply;
-    bool atTarget, wasBusy;
+    bool atTarget;
 } step;
 static uint8_t referenced;
 static bool cameraConfirmed;
@@ -139,7 +137,6 @@ static void Page(CalPage page)
     view.notice = NULL;
     view.positionValid = false;
     view.faultCommand = 0;
-    view.jogExpected = 0;
     captureRequested = false;
     verifyJog = false;
     verifyEnable = false;
@@ -392,15 +389,7 @@ static void HandleFlags(uint8_t flags, uint32_t now)
      * 才需要原有的机械行程反馈，不能用单圈角度替代软限位。 */
     if (!view.moving && !captureRequested) return;
     step.atTarget = (flags & ZDT_STATUS_AT_TARGET) != 0;
-    if (verifyJog && !step.atTarget) step.wasBusy = true;
     transaction = READ_COUNTS;
-}
-
-static void JogFault(const char *message)
-{
-    MotorFault(0xfd, step.reply, message);
-    view.jogExpected = step.expected;
-    view.jogMeasured = view.counts - stepStart;
 }
 
 /* 02 只表示驱动收到了指令。没有及时收到应答时同样检查 3A 和 31，
@@ -410,23 +399,10 @@ static bool StepComplete(int64_t counts, uint32_t now)
     int64_t delta = counts - stepStart;
     int64_t travel = step.expected > 0 ? delta : -delta;
     int32_t expected = abs(step.expected);
-    if (llabs(delta) > 2 * expected)
-    {
-        JogFault("点动位移过大");
-        return false;
-    }
-    if (travel < -JOG_NOISE)
-    {
-        /* 两轴的方向已实测，不能在运行中自动翻转软限位的方向。 */
-        JogFault("点动方向不符");
-        return false;
-    }
-    /* 起步慢、行程不足或迟迟未到位只等候，不据此中断标定。
-     * 到位标志可能仍属于上一步，需看到忙转闲或编码器变化。
-     * 若到位标志滞后，编码器已走完整步且稳定也可继续。 */
-    if (now - stableSince < JOG_STABLE_MS) return false;
-    if (step.atTarget) return step.wasBusy || travel > JOG_NOISE;
-    return travel >= expected && travel - expected <= JOG_NOISE;
+    /* 确认反馈在正确方向上已经稳定，然后按实际位置重新裁剪下一步。 */
+    int32_t minimum = expected < 2 * JOG_NOISE ? (expected + 1) / 2 : JOG_NOISE;
+    if (travel < minimum || now - stableSince < JOG_STABLE_MS) return false;
+    return step.atTarget || travel >= expected;
 }
 
 static void ScheduleStep(int32_t position, uint32_t now)
@@ -539,8 +515,6 @@ static void ServiceAxis(uint32_t now)
                 int32_t count = (int32_t)((uint32_t)pulses * ZDT_POSITION_COUNTS_PER_REV /
                                           ZDT_PULSES_PER_REVOLUTION);
                 step.expected = direction == ZDT_MOTOR_DIR_CW ? count : -count;
-                step.reply = status == HAL_OK ? (int)zdt_dbg_last_reply[2] : -1;
-                step.wasBusy = false;
                 verifyJog = true;
                 lastStepMs = now;
                 transaction = READ_FLAGS;
@@ -764,7 +738,7 @@ static void ScanKeys(uint32_t now, bool idle)
         keys.changedMs = now;
     }
     /* 松手、换键或叠按立即停，消抖只用于接受新的动作。 */
-    if (view.moving && (!idle || raw != keys.gesture || now - keys.pressedMs >= MAX_HOLD_MS))
+    if (view.moving && (!idle || raw != keys.gesture))
     {
         keys.locked = true;
         if (!StopJog()) Fault("停机发送失败");

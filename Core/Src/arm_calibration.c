@@ -52,6 +52,7 @@ static struct
     bool atTarget;
 } step;
 static uint8_t referenced;
+static uint8_t autoCadAxes;
 const CalView *Calibration_View(void)
 {
     return &view;
@@ -76,6 +77,9 @@ void Calibration_Init(void)
     CalibrationStore_Load(&lift, &reach);
     ArmEncoder_Init();
     referenced = 0;
+    autoCadAxes = 0;
+    if (!isfinite(lift.minMm)) autoCadAxes |= 1u << lift.address;
+    if (!isfinite(reach.minMm)) autoCadAxes |= 1u << reach.address;
     keys.locked = true; /* 上电后必须先松开全部按键。 */
 }
 
@@ -239,6 +243,7 @@ static void Confirm(void)
             *view.axis = view.candidate;
             ArmEncoder_SetReference(view.axis->address, calibrationOffset);
             referenced |= 1u << view.axis->address;
+            autoCadAxes &= ~(1u << view.axis->address);
             Page(CAL_DONE);
             view.notice = "标定已保存";
             break;
@@ -287,6 +292,7 @@ static void FinishCapture(int64_t counts)
     }
     else if (view.page == CAL_REFERENCE)
     {
+        autoCadAxes &= ~(1u << id);
         view.axis->zeroMm = ArmMotorCoordinate(view.axis->address, view.axis->minMm) -
                             (float)counts * view.axis->mmPerRev / ZDT_POSITION_COUNTS_PER_REV;
         ArmEncoder_SetReference(id, offset);
@@ -313,6 +319,52 @@ static void FinishCapture(int64_t counts)
         view.tenthsMm = (int32_t)lroundf(view.candidate.minMm * 10);
         Page(CAL_HIGH_MM);
     }
+}
+
+bool Calibration_CadPending(uint8_t id)
+{
+    if (!(autoCadAxes & (1u << id)) || ArmEncoder_HasReference(id)) return false;
+    ZDT_Feedback fb = ZDT_GetFeedback(id);
+    uint8_t required = ZDT_STATUS_ENABLED | ZDT_STATUS_AT_TARGET;
+    return fb.online && (fb.flags & required) == required && !(fb.flags & ZDT_STATUS_STALL_PROTECTION);
+}
+
+/* 监测时隙连续读 36/31/36，上电静止时自动配对。保留 Flash 中的人工标定。 */
+HAL_StatusTypeDef Calibration_PollCadReference(uint8_t id, bool start)
+{
+    enum { BEFORE_PHASE, READ_PHASE, AFTER_PHASE };
+    static uint8_t stage;
+    static int64_t firstCounts;
+    static int32_t position;
+    if (start) stage = BEFORE_PHASE;
+
+    if (stage == READ_PHASE)
+    {
+        HAL_StatusTypeDef status = ArmEncoder_Poll(id);
+        if (status != HAL_OK) return status;
+        uint16_t phase;
+        if (!ArmEncoder_Get(id, &phase) || !ArmPhasePosition(id, phase, &position))
+            return HAL_ERROR;
+        stage = AFTER_PHASE;
+        return HAL_BUSY;
+    }
+
+    int64_t counts;
+    HAL_StatusTypeDef status = ZDT_PollPosition(id, &counts);
+    if (status != HAL_OK) return status;
+    if (stage == BEFORE_PHASE)
+    {
+        firstCounts = counts;
+        stage = READ_PHASE;
+        return HAL_BUSY;
+    }
+
+    ArmAxis *axis = id == ROBOT_X_ID ? &reach : &lift;
+    if (!Calibration_CadPending(id) || llabs(counts - firstCounts) > JOG_NOISE ||
+        !ArmCadFit(axis, position, counts)) return HAL_ERROR;
+    ArmEncoder_SetReference(id, position - counts);
+    referenced |= 1u << id;
+    return HAL_OK;
 }
 
 static void HandleFlags(uint8_t flags, uint32_t now)

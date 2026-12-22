@@ -2,6 +2,7 @@
 #define ARM_CALIBRATION_H
 
 #include "arm_config.h"
+#include "main.h"
 #include "servo.h"
 #include <stdbool.h>
 
@@ -38,5 +39,7 @@ void Calibration_Poll(bool idle, bool monitorBusy);
 bool Calibration_Active(void);
 bool Calibration_Abort(void);
 const CalView *Calibration_View(void);
+bool Calibration_CadPending(uint8_t id);
+HAL_StatusTypeDef Calibration_PollCadReference(uint8_t id, bool start);
 
 #endif

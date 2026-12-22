@@ -23,7 +23,7 @@ typedef struct
 } ZDT_Feedback;
 
 /* 轮询占用总线期间返回 true，其他请求在下一轮继续。 */
-bool ZDT_MonitorPoll(void);
+bool ZDT_MonitorPoll(bool allowCadReference);
 ZDT_Feedback ZDT_GetFeedback(uint8_t address);
 
 #define ZDT_DBG_CMD_ENABLE              1u

@@ -416,7 +416,7 @@ void Robot_Poll(void)
         Calibration_Poll(false, true);
         return;
     }
-    bool monitorBusy = ZDT_MonitorPoll();
+    bool monitorBusy = ZDT_MonitorPoll(!HostControlsMotion() && !Calibration_Active());
     Calibration_Poll(!HostControlsMotion(), monitorBusy);
     if (!Calibration_Active()) PollAction(monitorBusy);
     Servo_Poll();

@@ -257,12 +257,10 @@ static bool Solve(ArmPoint point, ArmPose *pose, float previousDeg, float maxRad
     KinJoints q;
     if (!Kin_ArmInverse((KinPoint){point.xMm, point.yMm, point.baseZmm},
                         GEO_TIP_SIDE_MM, tool ? 0.0f : ARM_GRIP_OFFSET_MM, &q)) return false;
-    /* 同时约束机械回转范围和驱动器 PMAX，目标角允许跨 atan2 的正负 180 度。 */
+    /* 机构可整圈回转。从驱动器 PMAX 内选离当前位置最近的等效角。 */
     float a = (-maxRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
     float b = ( maxRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
-    float lo = fmaxf(ARM_YAW_MIN_DEG, fminf(a,b));
-    float hi = fminf(ARM_YAW_MAX_DEG, fmaxf(a,b));
-    if (!Kin_AngleBranch(q.yawDeg, previousDeg, lo, hi, &pose->yawDeg)) return false;
+    if (!Kin_AngleBranch(q.yawDeg, previousDeg, fminf(a,b), fmaxf(a,b), &pose->yawDeg)) return false;
     pose->radiusMm = hypotf(point.xMm, point.yMm);
     pose->heightMm = q.heightMm;
     pose->motorRad = (ARM_YAW_ZERO_DEG + pose->yawDeg * ARM_YAW_RATIO) * DEG_TO_RAD;
@@ -271,15 +269,13 @@ static bool Solve(ArmPoint point, ArmPose *pose, float previousDeg, float maxRad
            InRange(pose->heightMm, lift.minMm, tool ? lift.maxMm : ARM_CLEAR_Z_MM) &&
            AxisPulses(&reach, pose->radiusMm, NULL) &&
            AxisPulses(&lift, pose->heightMm, NULL) &&
-           InRange(pose->yawDeg, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG) &&
            InRange(pose->motorRad, -maxRad, maxRad);
 }
 
 static bool GeometryReady(void)
 {
     if (!AxisCalibrated(&lift) || !AxisCalibrated(&reach) ||
-        !isfinite(ARM_YAW_MIN_DEG) || !isfinite(ARM_YAW_MAX_DEG) ||
-        !(ARM_YAW_MIN_DEG < ARM_YAW_MAX_DEG) || !isfinite(ARM_YAW_ZERO_DEG) ||
+        !isfinite(ARM_YAW_ZERO_DEG) ||
         !isfinite(ARM_YAW_RATIO) || ARM_YAW_RATIO == 0 ||
         !InRange(ARM_CLEAR_Z_MM, lift.minMm, lift.maxMm) ||
         !InRange(ARM_PARK_RADIUS_MM, reach.minMm, reach.maxMm))
@@ -316,7 +312,7 @@ const char *Operator_Prepare(const Transfer *job)
     if (!ReadArmPosition(ROBOT_X_ID, NULL) || !ReadArmPosition(ROBOT_Z_ID, NULL))
         return "axis_out_of_range";
     float current = (dm.positionRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
-    if (!InRange(current, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG)) return "yaw_out_of_range";
+    if (!InRange(dm.positionRad, -dm.maxRad, dm.maxRad)) return "yaw_out_of_range";
     ArmPoint external = {job->x * 1000.0f, job->y * 1000.0f, job->baseZ * 1000.0f};
     ArmPoint slot = trayPoint;
     if (!AxisPulses(&lift, ARM_CLEAR_Z_MM, NULL) ||

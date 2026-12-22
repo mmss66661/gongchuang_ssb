@@ -1,6 +1,7 @@
 #include "zdt_stepper.h"
 #include "arm_travel.h"
 #include "arm_encoder.h"
+#include "arm_calibration.h"
 #include "usart.h"
 #include <string.h>
 
@@ -423,31 +424,45 @@ ZDT_Feedback ZDT_GetFeedback(uint8_t address)
     return motor;
 }
 
-bool ZDT_MonitorPoll(void)
+bool ZDT_MonitorPoll(bool allowCadReference)
 {
     static uint32_t lastMs;
-    /* 八个时隙共用 USART1。每轮保留六次 3A，另外两次只读 X/Z 的 31。
-     * 31 即使在失能时也允许读取，与 36 及机械行程均无关。 */
-    static const struct { uint8_t id; bool encoder; } cycle[] = {
-        {1, false}, {2, false}, {ROBOT_X_ID, false}, {ROBOT_X_ID, true},
-        {3, false}, {4, false}, {ROBOT_Z_ID, false}, {ROBOT_Z_ID, true}
+    enum { FLAGS, ENCODER, CAD_REFERENCE };
+    /* 31 即使在失能时也允许读取。自动配对只在空闲且驱动器报告停稳时进行。 */
+    static const struct { uint8_t id, command; } cycle[] = {
+        {1, FLAGS}, {2, FLAGS}, {ROBOT_X_ID, FLAGS}, {ROBOT_X_ID, ENCODER}, {ROBOT_X_ID, CAD_REFERENCE},
+        {3, FLAGS}, {4, FLAGS}, {ROBOT_Z_ID, FLAGS}, {ROBOT_Z_ID, ENCODER}, {ROBOT_Z_ID, CAD_REFERENCE}
     };
     static unsigned slot;
+    const unsigned slots = sizeof(cycle) / sizeof(cycle[0]);
     uint32_t now = HAL_GetTick();
-    if (!monitoring)
+    bool start = !monitoring;
+    if (start)
     {
         /* 不接管业务发出的在途查询，避免把位置应答当作状态。 */
         if (bus.pending || bus.retryRead || now - lastMs < ZDT_MONITOR_PERIOD_MS ||
             now - bus.lastMs < ZDT_FRAME_GAP_MS) return false;
+        if (cycle[slot].command == CAD_REFERENCE &&
+            (!allowCadReference || !Calibration_CadPending(cycle[slot].id)))
+        {
+            slot = (slot + 1u) % slots;
+            return false;
+        }
         monitoring = true;
         lastMs = now;
     }
     uint8_t flags;
-    HAL_StatusTypeDef status = cycle[slot].encoder
-        ? ArmEncoder_Poll(cycle[slot].id) : ZDT_PollFlags(cycle[slot].id, &flags);
+    uint8_t id = cycle[slot].id;
+    HAL_StatusTypeDef status;
+    switch (cycle[slot].command)
+    {
+        case CAD_REFERENCE: status = Calibration_PollCadReference(id, start); break;
+        case ENCODER: status = ArmEncoder_Poll(id); break;
+        default: status = ZDT_PollFlags(id, &flags); break;
+    }
     if (status == HAL_BUSY) return true;
     monitoring = false;
-    slot = (slot + 1u) % (sizeof(cycle) / sizeof(cycle[0]));
+    slot = (slot + 1u) % slots;
     return false;
 }
 

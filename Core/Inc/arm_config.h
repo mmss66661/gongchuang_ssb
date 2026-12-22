@@ -35,14 +35,13 @@ extern ArmAxis lift, reach;
  * 输出轴直连，逆时针转动时反馈增加。由右侧实测姿态推得车头反馈 +180°。 */
 #define ARM_YAW_RATIO        1.0f
 #define ARM_YAW_ZERO_DEG     (90.0f + 90.0f * ARM_YAW_RATIO)
-#define ARM_YAW_MIN_DEG      NAN
-#define ARM_YAW_MAX_DEG      NAN
 #define ARM_YAW_SPEED_DPS    30.0f
 #define ARM_YAW_TOL_DEG       1.0f
 
-#define ARM_CLEAR_Z_MM       NAN  /* 越过障碍时的夹持点高度 */
-#define ARM_PARK_RADIUS_MM   NAN  /* 回转前收臂半径 */
-#define ARM_GRIP_OFFSET_MM   NAN  /* 夹持点高度减去物料底面高度 */
+/* Fusion 联调姿态。实际运动目标仍须通过 X/Z 编码器软限位和达妙 PMAX。 */
+#define ARM_CLEAR_Z_MM       180.0f
+#define ARM_PARK_RADIUS_MM   181.0f
+#define ARM_GRIP_OFFSET_MM   GEO_CAD_GRIP_ABOVE_BASE_MM
 #define ARM_AXIS_TOL_MM      0.5f
 #define ARM_AXIS_ACCELERATION 100u
 
@@ -55,7 +54,7 @@ extern ArmAxis lift, reach;
 #define ARM_LIMIT_MARGIN         512
 
 /* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度，单位 mm。 */
-static const ArmPoint trayPoint = {NAN, NAN, NAN};
+static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, GEO_CAD_SLOT_FLOOR_MM};
 
 /* PB6 按夹爪开度发指令，角度增大时脉宽减小。两端为实测，半开取脉宽中点。 */
 #define ARM_GRIP_OPEN_US        1155u

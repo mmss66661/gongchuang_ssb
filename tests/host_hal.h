@@ -13,14 +13,10 @@ void HAL_Delay(uint32_t ms);
 #ifdef TEST_GEOMETRY
 #include "arm_config.h"
 #undef ARM_YAW_ZERO_DEG
-#undef ARM_YAW_MIN_DEG
-#undef ARM_YAW_MAX_DEG
 #undef ARM_GRIP_OFFSET_MM
 #undef ARM_CLEAR_Z_MM
 #undef ARM_PARK_RADIUS_MM
 #define ARM_YAW_ZERO_DEG (-180.f)
-#define ARM_YAW_MIN_DEG (-150.f)
-#define ARM_YAW_MAX_DEG 150.f
 #define ARM_GRIP_OFFSET_MM 12.f
 #define ARM_CLEAR_Z_MM 86.f
 #define ARM_PARK_RADIUS_MM 130.f

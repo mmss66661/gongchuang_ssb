@@ -80,7 +80,7 @@ HAL_StatusTypeDef Servo_Move(ServoId id,uint16_t angle){
     return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollEncoder(uint8_t id,uint16_t *p){*p=phase[id];return HAL_OK;}
-bool ZDT_MonitorPoll(void){
+bool ZDT_MonitorPoll(bool allowCadReference){
     if(tick%40==0){ArmEncoder_Poll(5);ArmEncoder_Poll(6);}
     return false;
 }
@@ -235,7 +235,10 @@ static void CheckCadReferences(void)
     assert(Calibration_View()->page==CAL_DONE);
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,32019,66536));
     assert(fabsf(lift.minMm-132.3071f)<.01f && fabsf(lift.maxMm-181.6845f)<.01f);
-    assert(jog==sentJog && servo==sentServo && !Operator_Calibrated());
+    assert(jog==sentJog && servo==sentServo);
+#ifndef TEST_GEOMETRY
+    assert(Operator_Calibrated());
+#endif
 }
 
 static void CheckJogStallFlags(void)
@@ -419,6 +422,45 @@ static void CheckRingRoundTrip(void)
 }
 #endif
 
+#ifndef TEST_GEOMETRY
+static void CheckAutoCadTransfer(void)
+{
+    Calibration_Init();
+    phase[ROBOT_X_ID] = 63247;
+    offsets[ROBOT_X_ID] = 63000;
+    counts[ROBOT_X_ID] = 247;
+    phase[ROBOT_Z_ID] = 5727;
+    offsets[ROBOT_Z_ID] = 33300;
+    counts[ROBOT_Z_ID] = 37963;
+    dm.positionRad = 0;
+    dm.state = 1;
+    assert(Calibration_CadPending(ROBOT_X_ID));
+    assert(Calibration_PollCadReference(ROBOT_X_ID, true) == HAL_BUSY);
+    assert(Calibration_PollCadReference(ROBOT_X_ID, false) == HAL_BUSY);
+    counts[ROBOT_X_ID] += 100;
+    assert(Calibration_PollCadReference(ROBOT_X_ID, false) == HAL_ERROR);
+    assert(!ArmEncoder_HasReference(ROBOT_X_ID));
+    counts[ROBOT_X_ID] -= 100;
+    for (uint8_t id = ROBOT_X_ID; id <= ROBOT_Z_ID; ++id)
+    {
+        assert(Calibration_PollCadReference(id, true) == HAL_BUSY);
+        assert(Calibration_PollCadReference(id, false) == HAL_BUSY);
+        assert(Calibration_PollCadReference(id, false) == HAL_OK);
+        assert(!Calibration_CadPending(id));
+    }
+    assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID, counts[ROBOT_Z_ID], 71263));
+    assert(Operator_Calibrated());
+    unsigned before = liftMoves;
+    send("{\"t\":\"actuate\",\"id\":110,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.006}}\n",2);
+    expect("target_out_of_range");
+    assert(liftMoves == before);
+    send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
+    expect("\"stage\":\"loaded\"");
+    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
+    expect("\"stage\":\"placed\"");
+}
+#endif
+
 int main(void){
 #ifndef TEST_GEOMETRY
     /* 实车右侧姿态和反馈增量决定角度转换。测试几何另用虚拟坐标。 */
@@ -485,5 +527,8 @@ int main(void){
     CheckPlanarArm();
     CheckLongJog();
     CheckLookWithoutTeaching();
+#ifndef TEST_GEOMETRY
+    CheckAutoCadTransfer();
+#endif
     puts("PASS link, continuous jog, measured-position correction and current-pose look without teaching");
 }

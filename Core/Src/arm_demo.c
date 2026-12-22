@@ -75,6 +75,15 @@ void ArmDemo_Init(void)
     x = (Axis){.id = ROBOT_X_ID};
     yaw.active = false;
     Enter(ROBOT_POWERUP_DEMO ? DEMO_CHECK : DEMO_OFF);
+    /* 旧示例只接受与原取放次序相符、同圈且全部在软限位内的示教点。 */
+    if (ROBOT_POWERUP_DEMO &&
+        (!ArmPhaseTargetAllowed(ROBOT_X_ID, ARM_HOME_X) ||
+         !ArmPhaseTargetAllowed(ROBOT_X_ID, ARM_PICK_X) ||
+         ARM_PICK_Z < ARM_Z_BOTTOM_PHASE ||
+         !ArmPhaseTargetAllowed(ROBOT_Z_ID, ARM_PICK_Z) ||
+         !ArmPhaseTargetAllowed(ROBOT_Z_ID, ARM_HOME_Z) ||
+         !ArmPhaseTargetAllowed(ROBOT_Z_ID, ARM_CARRY_Z)))
+        ArmDemo_Stop("示教点越界");
 }
 
 bool ArmDemo_Stop(const char *reason)
@@ -189,7 +198,7 @@ static bool ServoAt(ServoId id, uint16_t angle)
 }
 
 /* 每次只发一段相对实时位置的 FD。不能把 31 当作 36 的绝对脉冲，也不能
- * 对单圈差值取最短路。64000 到 6577 必须下降 57423 个计数。 */
+ * 对读数差取最短路。旧示例只接受同圈示教点和同圈反馈。 */
 static bool AxisAt(Axis *axis, int32_t target)
 {
     motion.axis = axis;
@@ -383,7 +392,7 @@ static void PollBus(uint32_t now)
                 return;
             }
             axis->value = value;
-            if (!ArmPhaseAllowed(axis->id, value))
+            if (!ArmPositionAllowed(axis->id, value, 0))
             {
                 ArmDemo_Stop(axis == &z ? "Z单圈越界" : "X单圈越界");
                 return;

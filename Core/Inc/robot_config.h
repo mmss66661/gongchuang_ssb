@@ -33,10 +33,6 @@
 #ifndef ROBOT_POWERUP_DEMO
 #define ROBOT_POWERUP_DEMO        0
 #endif
-/* 保留已有手动点动的单圈检查，不随是否启动示例而切换。 */
-#ifndef ROBOT_JOG_SINGLE_TURN
-#define ROBOT_JOG_SINGLE_TURN     1
-#endif
 #if !((ROBOT_Z_ID == 5 && ROBOT_X_ID == 6) || (ROBOT_Z_ID == 6 && ROBOT_X_ID == 5))
 #error "Arm motors must have distinct addresses 5 and 6"
 #endif

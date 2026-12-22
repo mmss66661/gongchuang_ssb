@@ -257,9 +257,9 @@ static void CalibrationScreen(const CalView *cal)
         }
         else Text(4, 6, "未标定", AMBER);
         Text(6, 6, "K7 长按保存相机位置", WHITE);
-        Text(7, 6, "K7 短按确认同圈", LABEL);
+        Text(7, 6, "K7 短按确认基准", LABEL);
         Text(8, 6, cal->notice ? cal->notice :
-             (Calibration_CameraReady() ? "已确认同圈" : "待确认同圈"), AMBER);
+             (Calibration_CameraReady() ? "基准已确认" : "待确认基准"), AMBER);
         return;
     }
     if (cal->page == CAL_SELECT)

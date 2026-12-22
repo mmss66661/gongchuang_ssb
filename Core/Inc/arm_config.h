@@ -46,6 +46,14 @@ extern ArmAxis lift, reach;
 #define ARM_AXIS_TOL_MM      0.5f
 #define ARM_AXIS_ACCELERATION 100u
 
+/* 实测 0x31 机械端点。X 同圈，Z 上升跨过 65535 -> 0 一次。 */
+#define ARM_X_RETRACT_PHASE    64201
+#define ARM_X_EXTEND_PHASE     46138
+#define ARM_Z_BOTTOM_PHASE     31681
+#define ARM_Z_TOP_PHASE         7619
+/* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
+#define ARM_LIMIT_MARGIN         512
+
 /* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度，单位 mm。 */
 static const ArmPoint trayPoint = {NAN, NAN, NAN};
 
@@ -80,7 +88,7 @@ static const ArmPoint trayPoint = {NAN, NAN, NAN};
 #define ARM_DROP_X               ARM_HOME_X
 #define ARM_DROP_YAW_DEG        (-117.6f)
 #define ARM_CARRY_Z              64000
-/* 相机在夹爪支架上。仅在两次报告范围的交集内按单圈定位，不跨零。 */
+/* 相机在夹爪支架上。最低高度用展开后的编码器坐标表示。 */
 #define ARM_CAMERA_MIN_Z         34500
 #define ARM_CAMERA_YAW_MIN       (-236.6f)
 #define ARM_CAMERA_YAW_MAX       (-117.6f)

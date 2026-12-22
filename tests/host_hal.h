@@ -22,7 +22,7 @@ void HAL_Delay(uint32_t ms);
 #define ARM_YAW_MIN_DEG (-150.f)
 #define ARM_YAW_MAX_DEG 150.f
 #define ARM_GRIP_OFFSET_MM 12.f
-#define ARM_CLEAR_Z_MM 115.f
+#define ARM_CLEAR_Z_MM 86.f
 #define ARM_PARK_RADIUS_MM 130.f
 #define trayPoint ((ArmPoint){165,32,55})
 #endif

@@ -11,7 +11,11 @@ HAL_StatusTypeDef ArmEncoder_Poll(uint8_t id);
 bool ArmEncoder_Get(uint8_t id, uint16_t *phase);
 bool ArmEncoder_Sample(uint8_t id, uint16_t *phase, uint32_t *updatedMs);
 
-/* 自动取放使用独立的机械行程坐标，不以单圈原值换算目标脉冲。 */
+/* 毫米标定时配对 0x31 和 0x36，参考关系只在当前上电有效。 */
+void ArmEncoder_SetReference(uint8_t id, int64_t offset);
+void ArmEncoder_ClearReference(uint8_t id);
+bool ArmEncoder_HasReference(uint8_t id);
+bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position);
 bool ArmEncoder_Pulses(uint8_t id, float counts, int32_t *pulses);
 
 #endif

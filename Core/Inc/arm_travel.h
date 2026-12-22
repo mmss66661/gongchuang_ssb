@@ -19,26 +19,60 @@ static inline float ArmMeasuredCoordinate(uint8_t id, float motorMm)
     return id == ROBOT_Z_ID ? motorMm : NAN;
 }
 
-/* 本车示教区间已确认不跨过单圈编码器的 0。 */
-static inline bool ArmPhaseAllowed(uint8_t id, int32_t phase)
+static inline int32_t ArmTravelMin(uint8_t id)
 {
-    if (id == ROBOT_Z_ID) return phase >= ARM_PICK_Z && phase <= ARM_CARRY_Z;
-    if (id == ROBOT_X_ID) return phase >= ARM_PICK_X && phase <= ARM_HOME_X;
-    return false;
+    if (id == ROBOT_X_ID) return ARM_X_EXTEND_PHASE;
+    if (id == ROBOT_Z_ID) return ARM_Z_BOTTOM_PHASE;
+    return 0;
+}
+
+static inline int32_t ArmTravelMax(uint8_t id)
+{
+    if (id == ROBOT_X_ID) return ARM_X_RETRACT_PHASE;
+    if (id == ROBOT_Z_ID) return (int32_t)ZDT_POSITION_COUNTS_PER_REV + ARM_Z_TOP_PHASE;
+    return 0;
+}
+
+static inline int ArmTravelDirection(uint8_t id)
+{
+    if (id == ROBOT_X_ID) return -1;
+    if (id == ROBOT_Z_ID) return 1;
+    return 0;
+}
+
+static inline bool ArmPositionAllowed(uint8_t id, int64_t position, int32_t margin)
+{
+    int32_t lower = ArmTravelMin(id);
+    return lower && position >= lower + margin && position <= ArmTravelMax(id) - margin;
+}
+
+/* 在实测的不足一圈行程内，将 Z 高位一侧展开到 65536～73155。 */
+static inline bool ArmPhasePosition(uint8_t id, int32_t phase, int32_t *position)
+{
+    if (phase < 0 || phase >= (int32_t)ZDT_POSITION_COUNTS_PER_REV) return false;
+    if (id == ROBOT_Z_ID && phase <= ARM_Z_TOP_PHASE)
+        phase += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
+    if (!ArmPositionAllowed(id, phase, 0)) return false;
+    if (position) *position = phase;
+    return true;
+}
+
+static inline bool ArmPhaseTargetAllowed(uint8_t id, uint16_t phase)
+{
+    int32_t position;
+    return ArmPhasePosition(id, phase, &position) &&
+           ArmPositionAllowed(id, position, ARM_LIMIT_MARGIN);
 }
 
 static inline bool CameraPoseAllowed(CameraPose pose)
 {
-    return ArmPhaseAllowed(ROBOT_X_ID, pose.x) && ArmPhaseAllowed(ROBOT_Z_ID, pose.z) &&
-           pose.z >= ARM_CAMERA_MIN_Z && isfinite(pose.yawDeg) &&
-           pose.yawDeg >= ARM_CAMERA_YAW_MIN && pose.yawDeg <= ARM_CAMERA_YAW_MAX;
+    int32_t z;
+    return ArmPhaseTargetAllowed(ROBOT_X_ID, pose.x) &&
+           ArmPhasePosition(ROBOT_Z_ID, pose.z, &z) &&
+           ArmPositionAllowed(ROBOT_Z_ID, z, ARM_LIMIT_MARGIN) && z >= ARM_CAMERA_MIN_Z &&
+           isfinite(pose.yawDeg) && pose.yawDeg >= ARM_CAMERA_YAW_MIN &&
+           pose.yawDeg <= ARM_CAMERA_YAW_MAX;
 }
-
-/* 以下行程只供原有运动控制使用，前提是 Z 最低、X 全收时驱动器坐标为 0。
- * 小屏显示的 31 单圈原值不依赖这些端点，不能用来判定 Z 的圈数。
- * 正转使计数增加，故 X 伸出对应负数。与夹持点的毫米坐标独立。 */
-#define ARM_Z_END_COUNTS        103701
-#define ARM_X_END_COUNTS       (-64413)
 
 /* 首步微调，长按分段快移，终点前留一段低速行程。 */
 #define ARM_JOG_FINE_PULSES          8u
@@ -49,24 +83,15 @@ static inline bool CameraPoseAllowed(CameraPose pose)
 #define ARM_Z_JOG_RPM               48u
 #define ARM_X_JOG_RPM               60u
 
-static inline int32_t ArmEndCounts(uint8_t id)
+/* 软限位余量内只允许往行程内退回。超出实测机械范围时锁止两向。 */
+static inline uint32_t ArmRemainingPulses(uint8_t id, int32_t position, uint8_t direction)
 {
-    if (id == ROBOT_Z_ID) return ARM_Z_END_COUNTS;
-    if (id == ROBOT_X_ID) return ARM_X_END_COUNTS;
-    return 0;
-}
-
-/* 对当前方向的剩余计数向下取整，最后不足一个脉冲时停止。
- * 位于边界外侧时仅允许往行程内退回。 */
-static inline uint32_t ArmRemainingPulses(uint8_t id, int64_t counts, uint8_t direction)
-{
-    int32_t end = ArmEndCounts(id);
-    if (!end) return 0;
-    int64_t room = direction == ZDT_MOTOR_DIR_CW
-                 ? (end > 0 ? end : 0) - counts
-                 : counts - (end < 0 ? end : 0);
+    if (!ArmPositionAllowed(id, position, 0) || direction > ZDT_MOTOR_DIR_CCW) return 0;
+    int32_t room = direction == ZDT_MOTOR_DIR_CW
+                 ? ArmTravelMax(id) - ARM_LIMIT_MARGIN - position
+                 : position - ArmTravelMin(id) - ARM_LIMIT_MARGIN;
     if (room <= 0) return 0;
-    return (uint32_t)(room * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV);
+    return (uint32_t)room * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV;
 }
 
 static inline uint16_t ArmJogRpm(uint8_t id, uint16_t pulses)

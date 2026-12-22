@@ -1,6 +1,7 @@
 #include "arm_encoder.h"
 #include "arm_travel.h"
 #include "zdt_stepper.h"
+#include <stdlib.h>
 
 #define PHASE_STALE_MS 700u
 
@@ -9,6 +10,8 @@ typedef struct
     uint16_t phase;
     uint32_t updatedMs;
     bool valid;
+    bool referenced;
+    int64_t offset;
 } EncoderSample;
 
 static EncoderSample x, z;
@@ -57,22 +60,48 @@ bool ArmEncoder_Sample(uint8_t id, uint16_t *phase, uint32_t *updatedMs)
     return true;
 }
 
-/* 保留机械行程内的目标脉冲取整。单圈读数没有圈数信息，不能在此当作行程。 */
+void ArmEncoder_SetReference(uint8_t id, int64_t offset)
+{
+    EncoderSample *sample = SampleFor(id);
+    if (!sample) return;
+    sample->offset = offset;
+    sample->referenced = true;
+}
+
+void ArmEncoder_ClearReference(uint8_t id)
+{
+    EncoderSample *sample = SampleFor(id);
+    if (sample) sample->referenced = false;
+}
+
+bool ArmEncoder_HasReference(uint8_t id)
+{
+    const EncoderSample *sample = SampleFor(id);
+    return sample && sample->referenced;
+}
+
+bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position)
+{
+    const EncoderSample *sample = SampleFor(id);
+    return sample && sample->referenced &&
+           llabs(counts + sample->offset - position) <= ARM_POINT_TOL;
+}
+
+/* 0x36 的零点由驱动器决定。跨零后也用标定配对关系核查目标及脉冲取整。 */
 bool ArmEncoder_Pulses(uint8_t id, float counts, int32_t *pulses)
 {
-    int32_t end = ArmEndCounts(id);
-    if (!end || !isfinite(counts)) return false;
-    float distance = end > 0 ? counts : -counts;
-    float span = end > 0 ? end : -end;
-    if (distance < -0.5f || distance > span + 0.5f) return false;
-    if (pulses)
-    {
-        uint8_t dir = end > 0 ? ZDT_MOTOR_DIR_CW : ZDT_MOTOR_DIR_CCW;
-        int32_t limit = (int32_t)ArmRemainingPulses(id, 0, dir);
-        int32_t n = (int32_t)lroundf(distance * ZDT_PULSES_PER_REVOLUTION /
-                                    ZDT_POSITION_COUNTS_PER_REV);
-        if (n > limit) n = limit;
-        *pulses = end > 0 ? n : -n;
-    }
+    const EncoderSample *sample = SampleFor(id);
+    double value = counts;
+    if (!sample || !sample->referenced || !isfinite(value) || fabs(value) > UINT32_MAX)
+        return false;
+    double lower = ArmTravelMin(id) + ARM_LIMIT_MARGIN;
+    double upper = ArmTravelMax(id) - ARM_LIMIT_MARGIN;
+    double position = value + sample->offset;
+    if (position < lower || position > upper) return false;
+    double countsPerPulse = (double)ZDT_POSITION_COUNTS_PER_REV / ZDT_PULSES_PER_REVOLUTION;
+    int32_t n = (int32_t)lround(value / countsPerPulse);
+    if (n * countsPerPulse + sample->offset < lower) ++n;
+    if (n * countsPerPulse + sample->offset > upper) --n;
+    if (pulses) *pulses = n;
     return true;
 }

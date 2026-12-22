@@ -38,9 +38,11 @@ static struct
     uint32_t changedMs, pressedMs, repeatMs;
 } keys;
 
-typedef enum { READ_FLAGS, READ_COUNTS, JOG, ENABLE_MOTOR } Transaction;
+typedef enum { READ_FLAGS, READ_COUNTS, JOG, ENABLE_MOTOR, CAPTURE_PHASE, VERIFY_CAPTURE } Transaction;
 static Transaction transaction;
 static int64_t lowCounts, anchorCounts, stepStart;
+static int64_t lowOffset, calibrationOffset;
+static int32_t capturedPosition;
 static uint32_t stableSince, lastStepMs, lastReadMs;
 static uint8_t direction;
 static uint16_t pulses;
@@ -59,6 +61,7 @@ static bool cameraConfirmed;
 static struct
 {
     CameraPose pose;
+    int32_t zPosition;
     uint32_t xMs, zMs, seq;
     unsigned samples;
 } camera;
@@ -75,23 +78,29 @@ static void SampleCamera(void)
     ZDT_Feedback x = ZDT_GetFeedback(ROBOT_X_ID), z = ZDT_GetFeedback(ROBOT_Z_ID);
     CameraPose p = {.yawDeg = dm.positionRad * 57.29577951f};
     uint32_t xt, zt;
+    int32_t zPosition;
     if (!dm.angleValid || !dm.positionMode || dm.state > 1 || !x.online || !z.online ||
         ((x.flags | z.flags) & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) ||
         !ArmEncoder_Sample(ROBOT_X_ID, &p.x, &xt) || !ArmEncoder_Sample(ROBOT_Z_ID, &p.z, &zt) ||
-        !CameraPoseAllowed(p))
+        !CameraPoseAllowed(p) || !ArmPhasePosition(ROBOT_Z_ID, p.z, &zPosition))
     {
         camera.samples = 0;
         return;
     }
     if (camera.samples && (abs((int)p.x - camera.pose.x) > 24 ||
-        abs((int)p.z - camera.pose.z) > 24 || fabsf(p.yawDeg - camera.pose.yawDeg) > 0.25f))
+        abs(zPosition - camera.zPosition) > 24 ||
+        fabsf(p.yawDeg - camera.pose.yawDeg) > 0.25f))
         camera.samples = 0;
     if (camera.samples && (camera.xMs == xt || camera.zMs == zt || camera.seq == dm.sequence))
         return;
     camera.xMs = xt;
     camera.zMs = zt;
     camera.seq = dm.sequence;
-    if (!camera.samples) camera.pose = p;
+    if (!camera.samples)
+    {
+        camera.pose = p;
+        camera.zPosition = zPosition;
+    }
     if (camera.samples < 3u) ++camera.samples;
 }
 const CalView *Calibration_View(void)
@@ -179,13 +188,13 @@ static void MotorFault(uint8_t command, int data, const char *message)
 
 static void CommunicationFault(uint8_t id, HAL_StatusTypeDef status)
 {
-    static const uint8_t functions[] = {0x3a, 0x36, 0xfd, 0xf3};
+    static const uint8_t functions[] = {0x3a, 0x36, 0xfd, 0xf3, 0x31, 0x36};
     uint8_t command = functions[transaction];
     int data = -1;
     const char *message = "回包异常";
     if (status == HAL_TIMEOUT)
     {
-        message = transaction == READ_COUNTS ? "编码读取超时" : "状态读取超时";
+        message = command == 0x31 || command == 0x36 ? "编码读取超时" : "状态读取超时";
     }
     else if (zdt_dbg_last_reply[0] == id && zdt_dbg_last_reply[1] == command &&
              zdt_dbg_last_reply[3] == 0x6bu && (transaction == JOG || transaction == ENABLE_MOTOR))
@@ -261,7 +270,7 @@ static void Confirm(void)
             if (!Kin_FitScale(lowCounts, ArmMotorCoordinate(id, view.candidate.minMm),
                               view.counts, ArmMotorCoordinate(id, view.candidate.maxMm),
                               ZDT_POSITION_COUNTS_PER_REV, &fit) ||
-                fit.mmPerRev * ArmEndCounts(id) <= 0)
+                fit.mmPerRev * ArmTravelDirection(id) <= 0)
             {
                 Fault("两点方向不符");
                 break;
@@ -278,6 +287,7 @@ static void Confirm(void)
                 break;
             }
             *view.axis = view.candidate;
+            ArmEncoder_SetReference(view.axis->address, calibrationOffset);
             referenced |= 1u << view.axis->address;
             Page(CAL_DONE);
             view.notice = "标定已保存";
@@ -291,7 +301,7 @@ static void Confirm(void)
     }
 }
 
-static void Capture(int64_t counts, uint32_t now)
+static void PositionRead(int64_t counts, uint32_t now)
 {
     if (!view.positionValid || llabs(counts - anchorCounts) > JOG_NOISE)
     {
@@ -303,11 +313,19 @@ static void Capture(int64_t counts, uint32_t now)
     lastReadMs = now;
     if (!captureRequested || view.moving) return;
     if (now - stableSince < SETTLE_MS) return;
+    transaction = CAPTURE_PHASE;
+}
+
+static void FinishCapture(int64_t counts)
+{
+    uint8_t id = view.axis->address;
+    int64_t offset = capturedPosition - counts;
     captureRequested = false;
     if (view.page == CAL_REFERENCE)
     {
         view.axis->zeroMm = ArmMotorCoordinate(view.axis->address, view.axis->minMm) -
                             (float)counts * view.axis->mmPerRev / ZDT_POSITION_COUNTS_PER_REV;
+        ArmEncoder_SetReference(id, offset);
         referenced |= 1u << view.axis->address;
         Page(CAL_DONE);
         view.notice = "基准已对齐";
@@ -315,11 +333,19 @@ static void Capture(int64_t counts, uint32_t now)
     else if (view.page == CAL_LOW)
     {
         lowCounts = counts;
+        lowOffset = offset;
         view.tenthsMm = 0;
         Page(CAL_LOW_MM);
     }
     else
     {
+        if (llabs(offset - lowOffset) > ARM_POINT_TOL)
+        {
+            Fault("基准变化 请重标");
+            return;
+        }
+        calibrationOffset = offset;
+        view.counts = counts;
         view.tenthsMm = (int32_t)lroundf(view.candidate.minMm * 10);
         Page(CAL_HIGH_MM);
     }
@@ -390,7 +416,7 @@ static void JogFault(const char *message)
     view.jogMeasured = view.counts - stepStart;
 }
 
-/* 02 只表示驱动收到了指令。没有及时收到应答时同样检查 3A 和 36，
+/* 02 只表示驱动收到了指令。没有及时收到应答时同样检查 3A 和 31，
  * 等待实际位移，绝不因应答丢失重发相对指令。 */
 static bool StepComplete(int64_t counts, uint32_t now)
 {
@@ -416,29 +442,21 @@ static bool StepComplete(int64_t counts, uint32_t now)
     return travel >= expected && travel - expected <= JOG_NOISE;
 }
 
-static void ScheduleStep(int64_t counts, uint32_t now)
+static void ScheduleStep(int32_t position, uint32_t now)
 {
     uint8_t id = view.axis->address;
-#if ROBOT_JOG_SINGLE_TURN
-    /* 自动上电位置可以在行程中间，退出演示后也不能把驱动上电点当作零位。 */
-    int32_t lower = id == ROBOT_Z_ID ? ARM_PICK_Z : ARM_PICK_X;
-    int32_t upper = id == ROBOT_Z_ID ? ARM_CARRY_Z : ARM_HOME_X;
-    uint32_t room = direction == ZDT_MOTOR_DIR_CW ? upper - counts : counts - lower;
-    uint32_t remaining = room * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV;
-#else
-    uint32_t remaining = ArmRemainingPulses(id, counts, direction);
-#endif
+    uint32_t remaining = ArmRemainingPulses(id, position, direction);
     if (!remaining)
     {
         /* 到端点只锁住本次按键，松开即可反向，不退出当前取点页。 */
-        bool towardEnd = (direction == ZDT_MOTOR_DIR_CW) == (ArmEndCounts(id) > 0);
+        bool towardEnd = (direction == ZDT_MOTOR_DIR_CW) == (ArmTravelDirection(id) > 0);
         keys.locked = true;
         if (!StopJog()) Fault("停机发送失败");
         else if (!towardEnd) view.notice = "已到限位 可反向";
         else view.notice = id == ROBOT_Z_ID ? "已到上限 可反向" : "已到外端 可反向";
         return;
     }
-    if (verifyJog && !StepComplete(counts, now)) return;
+    if (verifyJog && !StepComplete(position, now)) return;
     if (pulses && pulses <= ARM_JOG_FINE_PULSES && now - lastStepMs < JOG_FINE_MS) return;
 
     /* 每一步都按新读数裁剪，快速段不占用最后一个低速段。 */
@@ -454,7 +472,7 @@ static void ScheduleStep(int64_t counts, uint32_t now)
     pulses = (uint16_t)(next > remaining ? remaining : next);
     view.jogRpm = ArmJogRpm(id, pulses);
     verifyJog = false;
-    stepStart = counts;
+    stepStart = position;
     transaction = JOG;
 }
 
@@ -463,6 +481,8 @@ static void ServiceAxis(uint32_t now)
     uint8_t id = view.axis->address;
     HAL_StatusTypeDef status;
     uint8_t flags;
+    uint16_t phase;
+    int32_t position;
     int64_t counts;
     switch (transaction)
     {
@@ -474,26 +494,45 @@ static void ServiceAxis(uint32_t now)
             HandleFlags(flags, now);
             break;
         case READ_COUNTS:
-#if ROBOT_JOG_SINGLE_TURN
             if (view.moving)
             {
-                uint16_t phase;
                 status = ArmEncoder_Poll(id);
                 if (status == HAL_BUSY) return;
-                if (status != HAL_OK || !ArmEncoder_Get(id, &phase) || !ArmPhaseAllowed(id, phase))
+                if (status != HAL_OK || !ArmEncoder_Get(id, &phase) ||
+                    !ArmPhasePosition(id, phase, &position))
                 {
                     MotorFault(0x31, -1, status == HAL_OK ? "单圈越界" : "单圈读取失败");
                     return;
                 }
-                counts = phase;
+                transaction = READ_FLAGS;
+                PositionRead(position, now);
+                ScheduleStep(position, now);
+                return;
             }
-            else
-#endif
             status = ZDT_PollPosition(id, &counts);
             if (status != HAL_OK) break;
             transaction = READ_FLAGS;
-            Capture(counts, now);
-            if (view.moving) ScheduleStep(counts, now);
+            PositionRead(counts, now);
+            break;
+        case CAPTURE_PHASE:
+            status = ArmEncoder_Poll(id);
+            if (status != HAL_OK) break;
+            if (!ArmEncoder_Get(id, &phase) || !ArmPhasePosition(id, phase, &capturedPosition))
+            {
+                MotorFault(0x31, -1, "单圈越界");
+                return;
+            }
+            transaction = VERIFY_CAPTURE;
+            break;
+        case VERIFY_CAPTURE:
+            status = ZDT_PollPosition(id, &counts);
+            if (status != HAL_OK) break;
+            if (llabs(counts - view.counts) <= JOG_NOISE) FinishCapture(counts);
+            else
+            {
+                transaction = READ_FLAGS;
+                view.positionValid = false;
+            }
             break;
         case ENABLE_MOTOR:
             status = ZDT_PollEnable(id);
@@ -632,12 +671,14 @@ static void SingleTap(uint8_t key)
         Page(CAL_CAMERA);
     else if (view.page == CAL_CAMERA && key == KEY_OK)
     {
+        CameraPose saved;
         if (camera.samples < 3u) view.notice = "位置未稳或越界";
-        else if (!CalibrationStore_ReadCamera(NULL)) view.notice = "请长按保存";
+        else if (!CalibrationStore_ReadCamera(&saved)) view.notice = "请长按保存";
+        else if (!CameraPoseAllowed(saved)) view.notice = "示教点越界";
         else
         {
             cameraConfirmed = true;
-            view.notice = "已确认同圈";
+            view.notice = "基准已确认";
         }
     }
     else if (view.page == CAL_SELECT && (key == KEY_PLUS || key == KEY_MINUS))
@@ -804,6 +845,7 @@ static void CheckReference(ArmAxis *axis)
         if (!(feedback.flags & ZDT_STATUS_STALL)) return;
     }
     axis->zeroMm = NAN;
+    ArmEncoder_ClearReference(axis->address);
     referenced &= ~bit;
     if (measuring)
     {

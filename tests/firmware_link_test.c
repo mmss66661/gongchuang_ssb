@@ -4,6 +4,7 @@
 #include "robot_uart.h"
 #include "arm_demo.h"
 #include "arm_encoder.h"
+#include "arm_travel.h"
 #include "arm_calibration.h"
 #include "calibration_store.h"
 #include "damiao.h"
@@ -18,6 +19,7 @@ static uint32_t tick;
 static uint8_t buttons;
 static uint16_t phase[7]={0,0,0,0,0,50300,48000};
 static int64_t counts[7];
+static int32_t offsets[7];
 static int32_t queued[5];
 static unsigned rpm, servo, jog, stops;
 static bool saved, failStop, stale;
@@ -83,11 +85,17 @@ HAL_StatusTypeDef ZDT_PollFlags(uint8_t a,uint8_t *f){*f=3;return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollEnable(uint8_t a){return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){*p=counts[a];return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t a,int32_t p,uint16_t r,uint8_t acc){
-    counts[a]=lround(p*65536./3200);return HAL_OK;
+    counts[a]=lround(p*65536./3200);
+    phase[a]=(uint16_t)(counts[a]+offsets[a]);
+    return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollJog(uint8_t a,uint8_t d,uint16_t n){
     assert(n<=256&&n>0);jog++;
-    if(!stale)phase[a]+=(d?-1:1)*lround(n*65536./3200);
+    if(!stale){
+        int32_t delta=(d?-1:1)*lround(n*65536./3200);
+        phase[a]+=delta;
+        counts[a]+=delta;
+    }
     return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollQueue(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n){
@@ -110,8 +118,73 @@ static void expect(const char *s){if(!strstr(tx,s)){fprintf(stderr,"missing %s i
 #define LOOK "{\"t\":\"actuate\",\"id\":11,\"mech\":5,\"name\":\"operator\",\"code\":55,\"params\":{\"x\":0,\"y\":0,\"z\":0.25}}\n"
 #define FETCH "{\"t\":\"actuate\",\"id\":12,\"mech\":5,\"code\":51,\"params\":{\"x\":0.18,\"y\":-0.05,\"z\":0.06}}\n"
 #define MOVE "{\"t\":\"actuate\",\"id\":13,\"mech\":5,\"code\":55,\"params\":{\"x\":0.18,\"y\":-0.05,\"z\":0.06}}\n"
+static void CheckLimits(void)
+{
+    int32_t position, pulses;
+    assert(ArmPhasePosition(ROBOT_Z_ID,65535,&position) && position==65535);
+    assert(ArmPhasePosition(ROBOT_Z_ID,0,&position) && position==65536);
+    assert(ArmPhasePosition(ROBOT_Z_ID,7619,&position) && position==73155);
+    assert(!ArmPhasePosition(ROBOT_Z_ID,7620,NULL));
+    assert(!ArmPhasePosition(ROBOT_Z_ID,31680,NULL));
+    assert(!ArmPhasePosition(ROBOT_X_ID,46137,NULL));
+    assert(!ArmPhasePosition(ROBOT_X_ID,64202,NULL));
+    assert(!ArmPhaseTargetAllowed(ROBOT_Z_ID,7619));
+    assert(ArmRemainingPulses(ROBOT_Z_ID,73155,ZDT_MOTOR_DIR_CW)==0);
+    assert(ArmRemainingPulses(ROBOT_Z_ID,73155,ZDT_MOTOR_DIR_CCW)>0);
+    assert(ArmRemainingPulses(ROBOT_X_ID,46138,ZDT_MOTOR_DIR_CCW)==0);
+    assert(ArmRemainingPulses(ROBOT_X_ID,46138,ZDT_MOTOR_DIR_CW)>0);
+    assert(!ArmEncoder_Pulses(ROBOT_Z_ID,0,&pulses));
+    ArmEncoder_SetReference(ROBOT_Z_ID,64000);
+    assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,1536,65536));
+    assert(!ArmEncoder_ReferenceMatches(ROBOT_Z_ID,0,65536));
+    assert(ArmEncoder_Pulses(ROBOT_Z_ID,1536,&pulses) && pulses==75);
+    assert(!ArmEncoder_Pulses(ROBOT_Z_ID,9155,&pulses));
+    ArmEncoder_ClearReference(ROBOT_Z_ID);
+}
+
+static void CheckManualJog(void)
+{
+    send("{\"t\":\"stop\",\"id\":50}\n",1);
+    lift.minMm=reach.minMm=NAN;
+    tap(128,9); /* K8 */
+    phase[ROBOT_Z_ID]=65500;
+    counts[ROBOT_Z_ID]=8000;
+    unsigned before=jog;
+    tap(1,52); /* K1 上升跨零 */
+    assert(jog>before && phase[ROBOT_Z_ID]<ARM_Z_TOP_PHASE);
+    assert(Calibration_View()->page==CAL_LOW);
+    phase[ROBOT_Z_ID]=ARM_Z_TOP_PHASE-ARM_LIMIT_MARGIN-19;
+    before=jog;
+    tap(1,52);
+    assert(jog==before);
+    tap(2,52); /* K2 允许退回 */
+    assert(jog>before && Calibration_View()->page==CAL_LOW);
+    phase[ROBOT_X_ID]=ARM_X_EXTEND_PHASE+ARM_LIMIT_MARGIN+19;
+    before=jog;
+    tap(4,52); /* K3 继续伸出会越过余量 */
+    assert(jog==before);
+    tap(8,52); /* K4 允许收回 */
+    assert(jog>before && Calibration_View()->page==CAL_LOW);
+    tap(128,9);tap(128,9);
+    assert(!Calibration_Active());
+}
+
+static void CheckReferenceCapture(void)
+{
+    lift.minMm=45;
+    lift.maxMm=90;
+    phase[ROBOT_Z_ID]=32500;
+    counts[ROBOT_Z_ID]=-1234;
+    tap(128,9);tap(1,9);tap(64,9);
+    assert(Calibration_View()->page==CAL_REFERENCE);
+    tap(64,9);poll(55);
+    assert(Calibration_View()->page==CAL_DONE);
+    assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,-1234,32500));
+}
+
 int main(void){
     Robot_Init();poll(12);
+    CheckLimits();
     send(LOOK,1);expect("look_unset");assert(!jog&&!servo);
     send("{\"t\":\"move\",\"id\":4,\"x\":1.9,\"y\":0}\n",45);
     expect("move_done");expect("\"ok\":true");assert(rpm==74&&queued[1]==25465);
@@ -131,21 +204,38 @@ int main(void){
     phase[6]=64000-70;stale=true;poll(12);unsigned before=jog;
     send(LOOK,70);assert(jog==before+1&&!*tx);
     send("{\"t\":\"stop\",\"id\":21}\n",1);expect("stopped");stale=false;
+    phase[6]=64800;pose.z=1400;poll(12);
+    send(LOOK,160);expect("\"stage\":\"look\"");
+    assert(abs((int)phase[6]-1400)<=ARM_POINT_TOL);
+    send("{\"t\":\"stop\",\"id\":22}\n",2);expect("stop_done");
     phase[6]=15000;poll(12);send(LOOK,2);expect("look_out_of_range");
     send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":56,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
     expect("invalid_request");
     send(FETCH,1);expect("arm_uncalibrated");
 #ifdef TEST_GEOMETRY
-    lift.zeroMm=0;lift.minMm=0;lift.maxMm=125;
-    reach.zeroMm=120;reach.minMm=120;reach.maxMm=237;
-    send(MOVE,80);expect("\"stage\":\"moved\"");assert(!servo);
-    assert(abs((int)counts[6]-49152)<20);
-    failStop=true;send(FETCH,115);expect("\"stage\":\"retract\"");expect("\"committed\":true");expect("\"count\":1");
+    /* 模拟一份落在新物理行程内的毫米标定，驱动器零点与机械端点不同。 */
+    lift.zeroMm=43;lift.minMm=42;lift.maxMm=90;
+    reach.mmPerRev=-240;reach.zeroMm=130;reach.minMm=128;reach.maxMm=190;
+    offsets[5]=63000;offsets[6]=33300;
+    phase[5]=50000;phase[6]=50000;
+    for(uint8_t id=5;id<=6;++id){
+        counts[id]=(int32_t)phase[id]-offsets[id];
+        ArmEncoder_SetReference(id,offsets[id]);
+    }
+    poll(12);
+    send(MOVE,135);expect("\"stage\":\"moved\"");assert(!servo);
+    assert(abs((int)counts[6]-13926)<20);
+    failStop=true;send(FETCH,190);expect("\"stage\":\"retract\"");expect("\"committed\":true");expect("\"count\":1");
     failStop=false;send("{\"t\":\"ping\",\"id\":40}\n",1);expect("\"last_id\":12");expect("\"count\":1");
-    send(MOVE,70);expect("\"stage\":\"moved\"");
+    send(MOVE,130);expect("\"stage\":\"moved\"");
     tap(128,8);assert(!Operator_Holding()&&!Calibration_Active());
+    counts[6]=0; /* 仅 0x36 归零，0x31 仍在原位置。 */
+    send(MOVE,80);expect("axis_reference_lost");
+    assert(!ArmEncoder_HasReference(ROBOT_Z_ID));
 #else
     send(MOVE,2);expect("arm_uncalibrated");
 #endif
-    puts("PASS firmware link: 1.90m, look, flash confirmation, watchdog, bounds, FIFO and tool move");
+    CheckManualJog();
+    CheckReferenceCapture();
+    puts("PASS firmware link, measured limits, jog and LOOK across zero");
 }

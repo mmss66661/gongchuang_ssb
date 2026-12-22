@@ -353,7 +353,7 @@ HAL_StatusTypeDef ZDT_PollQueue(uint8_t address, uint8_t direction, uint16_t rpm
 HAL_StatusTypeDef ZDT_PollJog(uint8_t address, uint8_t direction, uint16_t pulses)
 {
     /* Emm 02：相对实时位置，限量单步，立即执行。 */
-    if (!ArmEndCounts(address) || direction > ZDT_MOTOR_DIR_CCW ||
+    if (!ArmTravelDirection(address) || direction > ZDT_MOTOR_DIR_CCW ||
         pulses == 0 || pulses > ARM_JOG_FAST_PULSES) return HAL_ERROR;
     return SendPosition(address, direction, ArmJogRpm(address, pulses), 0u, pulses, 2u, false, true);
 }

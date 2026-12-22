@@ -28,7 +28,8 @@ typedef struct
 
 typedef enum
 {
-    CHECK_AXIS, READ_AXIS, ENABLE_AXIS, COMMAND_AXIS, WAIT_AXIS, VERIFY_AXIS
+    CHECK_AXIS, READ_AXIS, ENABLE_AXIS, COMMAND_AXIS, WAIT_AXIS, VERIFY_AXIS,
+    READ_AXIS_ENCODER, VERIFY_AXIS_ENCODER
 } AxisPhase;
 
 static struct
@@ -36,8 +37,9 @@ static struct
     ArmPose source, dest;
     CameraPose camera;
     bool look, holding, initialMatch;
-    int32_t expectedPhase;
-    uint16_t pulses, startPhase;
+    int32_t expectedPhase, startPhase;
+    int64_t axisCounts;
+    uint16_t pulses;
     unsigned settled, verified;
     bool active, yawEnabled, targetSent, servoWaiting;
     float yawTarget;
@@ -53,7 +55,8 @@ static bool InRange(float value, float min, float max)
 
 static bool AxisCalibrated(const ArmAxis *axis)
 {
-    return isfinite(axis->mmPerRev) && axis->mmPerRev * ArmEndCounts(axis->address) > 0 &&
+    return isfinite(axis->mmPerRev) && axis->mmPerRev * ArmTravelDirection(axis->address) > 0 &&
+           ArmEncoder_HasReference(axis->address) &&
            isfinite(axis->zeroMm) &&
            isfinite(axis->minMm) && isfinite(axis->maxMm) && axis->minMm < axis->maxMm &&
            axis->rpm > 0;
@@ -67,6 +70,20 @@ static bool AxisPulses(const ArmAxis *axis, float mm, int32_t *result)
     float counts = Kin_AxisCounts(scale, ArmMotorCoordinate(axis->address, mm),
                                   ZDT_POSITION_COUNTS_PER_REV);
     return ArmEncoder_Pulses(axis->address, counts, result);
+}
+
+static bool ReadArmPosition(uint8_t id, int32_t *position)
+{
+    uint16_t phase;
+    return ArmEncoder_Get(id, &phase) && ArmPhasePosition(id, phase, position);
+}
+
+static bool NearArmPhase(uint8_t id, uint16_t actual, uint16_t target, int tolerance)
+{
+    int32_t measuredPosition, targetPosition;
+    return ArmPhasePosition(id, actual, &measuredPosition) &&
+           ArmPhasePosition(id, target, &targetPosition) &&
+           abs(measuredPosition - targetPosition) <= tolerance;
 }
 
 static bool Solve(ArmPoint point, ArmPose *pose, float previousDeg, float maxRad, bool tool)
@@ -154,12 +171,14 @@ const char *Operator_Prepare(const Transfer *job)
         if ((xf.flags | zf.flags) & (ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION)) return "axis_stall";
         if (!(xf.flags & zf.flags & ZDT_STATUS_ENABLED)) return "axis_disabled";
         arm.camera = saved;
-        arm.initialMatch = abs((int)current.x - saved.x) <= ARM_POINT_TOL &&
-                           abs((int)current.z - saved.z) <= ARM_POINT_TOL &&
+        arm.initialMatch = NearArmPhase(ROBOT_X_ID, current.x, saved.x, ARM_POINT_TOL) &&
+                           NearArmPhase(ROBOT_Z_ID, current.z, saved.z, ARM_POINT_TOL) &&
                            fabsf(current.yawDeg - saved.yawDeg) <= ARM_YAW_TOL_DEG;
     }
     else
     {
+        if (!ReadArmPosition(ROBOT_X_ID, NULL) || !ReadArmPosition(ROBOT_Z_ID, NULL))
+            return "axis_out_of_range";
         float current = (dm.positionRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
         if (!InRange(current, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG)) return "yaw_out_of_range";
         ArmPoint external = {job->x * 1000.0f, job->y * 1000.0f, job->baseZ * 1000.0f};
@@ -194,7 +213,6 @@ static HAL_StatusTypeDef Fail(const char **reason, const char *message)
 static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char **reason)
 {
     uint8_t flags;
-    int64_t counts;
     HAL_StatusTypeDef status;
     switch (arm.phase)
     {
@@ -218,11 +236,25 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
             break;
         case READ_AXIS:
         case VERIFY_AXIS:
+            status = ZDT_PollPosition(axis->address, &arm.axisCounts);
+            if (status == HAL_OK)
+                arm.phase = arm.phase == READ_AXIS ? READ_AXIS_ENCODER : VERIFY_AXIS_ENCODER;
+            break;
+        case READ_AXIS_ENCODER:
+        case VERIFY_AXIS_ENCODER:
         {
-            status = ZDT_PollPosition(axis->address, &counts);
+            status = ArmEncoder_Poll(axis->address);
             if (status != HAL_OK) break;
+            int32_t position;
+            if (!ReadArmPosition(axis->address, &position))
+                return Fail(reason, "axis_out_of_range");
+            if (!ArmEncoder_ReferenceMatches(axis->address, arm.axisCounts, position))
+            {
+                ArmEncoder_ClearReference(axis->address);
+                return Fail(reason, "axis_reference_lost");
+            }
             KinScale scale = {axis->mmPerRev, axis->zeroMm};
-            float motorMm = Kin_AxisMm(scale, counts, ZDT_POSITION_COUNTS_PER_REV);
+            float motorMm = Kin_AxisMm(scale, arm.axisCounts, ZDT_POSITION_COUNTS_PER_REV);
             float measured = ArmMeasuredCoordinate(axis->address, motorMm);
             if (!InRange(measured, axis->minMm - ARM_AXIS_TOL_MM, axis->maxMm + ARM_AXIS_TOL_MM))
                 return Fail(reason, "axis_out_of_range");
@@ -231,7 +263,7 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
                 arm.phase = CHECK_AXIS;
                 return HAL_OK;
             }
-            arm.phase = arm.phase == READ_AXIS ? COMMAND_AXIS : WAIT_AXIS;
+            arm.phase = arm.phase == READ_AXIS_ENCODER ? COMMAND_AXIS : WAIT_AXIS;
             break;
         }
         case COMMAND_AXIS:
@@ -255,6 +287,8 @@ const char *Operator_Service(void)
 {
     if (!arm.active && !arm.holding) return NULL;
     if (!arm.look && (!isfinite(lift.zeroMm) || !isfinite(reach.zeroMm))) return "axis_reference_lost";
+    if (!ReadArmPosition(ROBOT_X_ID, NULL) || !ReadArmPosition(ROBOT_Z_ID, NULL))
+        return "axis_out_of_range";
     DmFeedback dm = DM_Read();
     if (!dm.angleValid || !dm.positionMode || dm.state > 1) return "yaw_feedback";
     if (arm.look && !InRange(dm.positionRad * RAD_TO_DEG, ARM_CAMERA_YAW_MIN - ARM_YAW_TOL_DEG,
@@ -269,11 +303,11 @@ const char *Operator_Service(void)
     if (arm.look && arm.step >= 1)
     {
         uint16_t x,z;
-        int targetZ = arm.holding || arm.step >= 5 ? arm.camera.z : ARM_CARRY_Z;
+        uint16_t targetZ = arm.holding || arm.step >= 5 ? arm.camera.z : ARM_CARRY_Z;
         if (!ArmEncoder_Get(ROBOT_X_ID, &x) || !ArmEncoder_Get(ROBOT_Z_ID, &z) ||
-            (arm.step == 2 && abs((int)x - ARM_HOME_X) > 2 * ARM_POINT_TOL) ||
-            (arm.step >= 4 && abs((int)x - arm.camera.x) > 2 * ARM_POINT_TOL) ||
-            (arm.step != 4 && abs((int)z - targetZ) > 2 * ARM_POINT_TOL) ||
+            (arm.step == 2 && !NearArmPhase(ROBOT_X_ID, x, ARM_HOME_X, 2 * ARM_POINT_TOL)) ||
+            (arm.step >= 4 && !NearArmPhase(ROBOT_X_ID, x, arm.camera.x, 2 * ARM_POINT_TOL)) ||
+            (arm.step != 4 && !NearArmPhase(ROBOT_Z_ID, z, targetZ, 2 * ARM_POINT_TOL)) ||
             (arm.step >= 3 && fabsf(dm.positionRad - arm.camera.yawDeg * DEG_TO_RAD) >
                               2 * ARM_YAW_TOL_DEG * DEG_TO_RAD))
             return "look_drift";
@@ -322,13 +356,17 @@ static HAL_StatusTypeDef TurnTo(float target, const char **reason)
     return arm.stableFrames >= 3 ? HAL_OK : HAL_BUSY;
 }
 
-/* 只在示教过的同一圈用 31 读数。每段发一次相对 FD，丢应答也先核对实际位移。
+/* 在实测行程内展开 31 读数。每段发一次相对 FD，丢应答也先核对实际位移。
  * verifyOnly 用在重复拍照和最终复核，禁止从低位偷偷补水平位移。 */
-static HAL_StatusTypeDef CameraAxis(uint8_t id, int32_t target, bool verifyOnly, const char **reason)
+static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly, const char **reason)
 {
     HAL_StatusTypeDef status;
     uint8_t flags;
-    uint16_t phase;
+    int32_t targetPosition, position;
+    if (!ArmPhasePosition(id, target, &targetPosition) ||
+        !ArmPositionAllowed(id, targetPosition, ARM_LIMIT_MARGIN) ||
+        (id == ROBOT_Z_ID && targetPosition < ARM_CAMERA_MIN_Z))
+        return Fail(reason, "look_out_of_range");
     switch (arm.phase)
     {
         case CHECK_AXIS:
@@ -345,14 +383,14 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, int32_t target, bool verifyOnly,
         {
             status = ArmEncoder_Poll(id);
             if (status != HAL_OK) break;
-            if (!ArmEncoder_Get(id, &phase) || !ArmPhaseAllowed(id, phase) ||
-                (id == ROBOT_Z_ID && phase < ARM_CAMERA_MIN_Z)) return Fail(reason, "look_out_of_range");
+            if (!ReadArmPosition(id, &position) ||
+                (id == ROBOT_Z_ID && position < ARM_CAMERA_MIN_Z)) return Fail(reason, "look_out_of_range");
             if (arm.phase == VERIFY_AXIS)
             {
                 /* 短步可能比到位容差还小。必须看到实际位移，避免旧反馈触发重复 FD。 */
                 int sign = arm.expectedPhase > arm.startPhase ? 1 : -1;
-                int travel = ((int)phase - arm.startPhase) * sign;
-                int residual = ((int)phase - arm.expectedPhase) * sign;
+                int travel = (position - arm.startPhase) * sign;
+                int residual = (position - arm.expectedPhase) * sign;
                 if (travel < -ARM_POINT_TOL || residual > ARM_POINT_TOL)
                     return Fail(reason, "look_wrong_direction");
                 if (travel <= 0 || abs(residual) > ARM_POINT_TOL) arm.verified = 0;
@@ -363,7 +401,7 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, int32_t target, bool verifyOnly,
                     break;
                 }
             }
-            int error = target - (int)phase;
+            int error = targetPosition - position;
             if (abs(error) <= ARM_POINT_TOL)
             {
                 arm.phase = CHECK_AXIS;
@@ -376,9 +414,9 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, int32_t target, bool verifyOnly,
             unsigned n = (unsigned)(abs(error)-24) * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV;
             arm.pulses = n > ARM_JOG_FAST_PULSES ? ARM_JOG_FAST_PULSES : (uint16_t)n;
             int delta = arm.pulses * ZDT_POSITION_COUNTS_PER_REV / ZDT_PULSES_PER_REVOLUTION;
-            arm.startPhase = phase;
+            arm.startPhase = position;
             arm.verified = 0;
-            arm.expectedPhase = phase + (error > 0 ? delta : -delta);
+            arm.expectedPhase = position + (error > 0 ? delta : -delta);
             arm.phase = COMMAND_AXIS;
             break;
         }

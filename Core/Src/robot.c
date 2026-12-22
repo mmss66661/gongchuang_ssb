@@ -150,10 +150,10 @@ static void Dispatch(const Request *request)
         {
             char data[260];
             uint16_t x, z;
-            int32_t yaw;
+            int32_t yaw = INT32_MIN;
             char plane[80] = "null";
             const char *planeError = Operator_PlaneFeedback(&x, &z, &yaw);
-            if (!planeError)
+            if (yaw != INT32_MIN)
                 snprintf(plane, sizeof(plane), "{\"x\":%u,\"z\":%u,\"yaw_mdeg\":%ld}",
                          (unsigned)x, (unsigned)z, (long)yaw);
             snprintf(data, sizeof(data), "\"count\":%u,\"head\":%u,\"last_id\":%lu,\"last_slot\":%u,"
@@ -279,7 +279,8 @@ static void PollTransfer(void)
         if (active.transfer.code == OP_PLANE_ALIGN) stage = "plane_aligned";
         if (active.transfer.code == OP_PLANE_OPEN) stage = "gripper_open";
         char data[56];
-        snprintf(data, sizeof(data), "\"stage\":\"%s\",\"holding\":true", stage);
+        snprintf(data, sizeof(data), "\"stage\":\"%s\",\"holding\":%s", stage,
+                 Operator_Holding() ? "true" : "false");
         Send("actuate_done", &active.id, true, data);
         active.type = CMD_UNKNOWN;
         return;

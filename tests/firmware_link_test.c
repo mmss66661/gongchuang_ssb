@@ -265,8 +265,8 @@ static void CheckPlanarArm(void)
     unsigned savedJog=jog, savedServo=servo;
     send("{\"t\":\"ping\",\"id\":71}\n",2);
     expect("\"plane\":{\"x\":50000,\"z\":51000,\"yaw_mdeg\":");
-    send("{\"t\":\"actuate\",\"id\":72,\"mech\":5,\"code\":57,\"params\":{\"x\":50000,\"y\":101.9,\"z\":51000}}\n",4);
-    expect("plane_not_aligned");
+    send("{\"t\":\"actuate\",\"id\":72,\"mech\":5,\"code\":57,\"params\":{\"x\":50100,\"y\":101.9,\"z\":51000}}\n",4);
+    expect("arm_not_stationary");
     send("{\"t\":\"actuate\",\"id\":73,\"mech\":5,\"code\":56,\"params\":{\"x\":50600,\"y\":103.5,\"z\":51100}}\n",4);
     expect("z_hold_mismatch");
     send("{\"t\":\"actuate\",\"id\":74,\"mech\":5,\"code\":56,\"params\":{\"x\":53000,\"y\":103.5,\"z\":51000}}\n",4);
@@ -283,6 +283,24 @@ static void CheckPlanarArm(void)
            wheelMoves==savedWheels && trayMoves==savedTray && phase[ROBOT_Z_ID]==51000);
     send("{\"t\":\"stop\",\"id\":77,\"mech\":5}\n",3);
     expect("stop_done");
+    phase[ROBOT_X_ID]=40285;
+    phase[ROBOT_Z_ID]=35085;
+    dm.positionRad=101.9f/57.29577951f;
+    poll(12);
+    savedServo=servo;
+    savedJog=jog;
+    unsigned savedStops=stops;
+    send("{\"t\":\"ping\",\"id\":78}\n",2);
+    expect("\"plane\":{\"x\":40285,\"z\":35085,\"yaw_mdeg\":");
+    expect("\"plane_error\":\"axis_out_of_range\"");
+    send("{\"t\":\"actuate\",\"id\":79,\"mech\":5,\"code\":56,\"params\":{\"x\":47000,\"y\":101.9,\"z\":35085}}\n",4);
+    expect("axis_out_of_range");
+    send("{\"t\":\"actuate\",\"id\":80,\"mech\":5,\"code\":57,\"params\":{\"x\":40285,\"y\":101.9,\"z\":35085}}\n",20);
+    expect("gripper_open");
+    expect("\"holding\":false");
+    assert(servo==savedServo+1 && jog==savedJog && stops==savedStops &&
+           liftMoves==savedLift && wheelMoves==savedWheels && trayMoves==savedTray &&
+           phase[ROBOT_X_ID]==40285 && phase[ROBOT_Z_ID]==35085);
 }
 
 int main(void){

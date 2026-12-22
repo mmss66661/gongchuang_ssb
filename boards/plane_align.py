@@ -152,13 +152,14 @@ class Arm:
             return event.get('data', {})
         raise BenchError(f'{kind} 等待下位机回包超时')
 
-    def pose(self):
+    def pose(self, stationary=False):
         data = self.request('ping', 1.0)
         if 'plane' not in data:
             raise BenchError('主板固件没有平面对准接口，需要烧录新版 HEX')
         plane = data['plane']
-        if plane is None:
-            reason = data.get('plane_error') or '请核对 X/Z 使能、Z 停稳和达妙反馈'
+        reason = data.get('plane_error')
+        if plane is None or (reason and not (stationary and reason == 'axis_out_of_range')):
+            reason = reason or '请核对 X/Z 使能、Z 停稳和达妙反馈'
             raise BenchError(f'平面反馈未就绪：{reason}')
         return Pose(plane['x'], plane['yaw_mdeg'] / 1000, plane['z'])
 
@@ -251,26 +252,36 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--teach', action='store_true', help='黄色物料已在夹爪正下方时记录图像基准')
     mode.add_argument('--execute', action='store_true', help='在记录过的固定 Z 高度对准并张爪')
+    mode.add_argument('--open-centered', action='store_true', help='物料已对准时只张爪')
     parser.add_argument('--camera', type=int, default=0)
     parser.add_argument('--port', default='COM28')
     args = parser.parse_args()
 
     try:
         reference = json.loads(REFERENCE.read_text(encoding='utf-8')) if REFERENCE.exists() else None
-        if args.execute and reference is None:
+        if (args.execute or args.open_centered) and reference is None:
             raise BenchError('还没有固定 Z 的对准基准，请先在物料位于夹爪正下方时运行 --teach')
         with Camera(args.camera) as camera:
-            image, target = camera.sample(strict=args.teach or args.execute)
+            image, target = camera.sample(strict=args.teach or args.execute or args.open_centered)
             annotated_preview(image, target, reference)
-            if not (args.teach or args.execute):
+            if not (args.teach or args.execute or args.open_centered):
                 return 0
             arm = Arm(args.port)
             try:
                 if args.teach:
-                    pose = arm.pose()
+                    pose = arm.pose(stationary=True)
                     REFERENCE.write_text(json.dumps(dict(pixel=target.center, area=target.area,
                                                          z=pose.z), indent=2), encoding='utf-8')
                     print(f'已记录 Z={pose.z} 的图像基准 {REFERENCE}')
+                elif args.open_centered:
+                    pose = arm.pose(stationary=True)
+                    if abs(pose.z - reference['z']) > 64:
+                        raise BenchError('当前 Z 与图像基准高度不符')
+                    error = np.linalg.norm(np.array(reference['pixel']) - checked_target(camera, reference))
+                    if error > PIXEL_TOLERANCE:
+                        raise BenchError('物料未对准，未发送张爪指令')
+                    arm.action(57, pose.x, pose.yaw, pose.z)
+                    print(f'图像误差 {error:.1f}px，已收到原位张爪完成回包')
                 else:
                     try:
                         error = align(arm, camera, reference)

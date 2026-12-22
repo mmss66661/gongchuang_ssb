@@ -42,7 +42,7 @@ static struct
 {
     ArmPose source, dest;
     CameraPose camera;
-    bool look, plane, holding, initialMatch;
+    bool look, plane, openOnly, holding, initialMatch;
     int32_t expectedPhase, startPhase;
     int64_t axisCounts;
     uint16_t pulses;
@@ -93,7 +93,7 @@ static bool NearArmPhase(uint8_t id, uint16_t actual, uint16_t target, int toler
 }
 
 /* 平面调试只读取 Z，并要求 Z 已使能且停在自己的目标位置。 */
-static const char *ReadPlanePose(CameraPose *pose)
+static const char *ReadArmFeedback(CameraPose *pose)
 {
     DmFeedback dm = DM_Read();
     if (!dm.angleValid || !dm.positionMode || dm.state > 1 || !(dm.maxRad > 0))
@@ -109,19 +109,50 @@ static const char *ReadPlanePose(CameraPose *pose)
     if (!(x.flags & ZDT_STATUS_ENABLED)) return "x_disabled";
     if (!(z.flags & ZDT_STATUS_ENABLED)) return "z_disabled";
     if (!(z.flags & ZDT_STATUS_AT_TARGET)) return "z_not_stationary";
-    if (!ArmPhasePosition(ROBOT_X_ID, pose->x, NULL) ||
-        !ArmPhasePosition(ROBOT_Z_ID, pose->z, NULL)) return "axis_out_of_range";
     return NULL;
+}
+
+static bool PlanePoseInRange(CameraPose pose)
+{
+    return ArmPhasePosition(ROBOT_X_ID, pose.x, NULL) &&
+           ArmPhasePosition(ROBOT_Z_ID, pose.z, NULL);
+}
+
+static const char *ReadPlanePose(CameraPose *pose)
+{
+    const char *error = ReadArmFeedback(pose);
+    if (error) return error;
+    return PlanePoseInRange(*pose) ? NULL : "axis_out_of_range";
 }
 
 const char *Operator_PlaneFeedback(uint16_t *x, uint16_t *z, int32_t *yawMilliDeg)
 {
     CameraPose pose;
-    const char *error = ReadPlanePose(&pose);
+    const char *error = ReadArmFeedback(&pose);
     if (error) return error;
     *x = pose.x;
     *z = pose.z;
     *yawMilliDeg = (int32_t)lroundf(pose.yawDeg * 1000.0f);
+    return PlanePoseInRange(pose) ? NULL : "axis_out_of_range";
+}
+
+static bool RawPhaseNear(uint16_t a, uint16_t b)
+{
+    uint16_t difference = a - b;
+    return difference <= ARM_POINT_TOL ||
+           difference >= ZDT_POSITION_COUNTS_PER_REV - ARM_POINT_TOL;
+}
+
+/* 机械端点约束移动。原位张爪只核对姿态保持静止，执行期间不给轴发送控制指令。 */
+static const char *CheckStillOpen(CameraPose target)
+{
+    CameraPose current;
+    const char *error = ReadArmFeedback(&current);
+    if (error) return error;
+    if (!(ZDT_GetFeedback(ROBOT_X_ID).flags & ZDT_STATUS_AT_TARGET) ||
+        !RawPhaseNear(current.x, target.x) || !RawPhaseNear(current.z, target.z) ||
+        fabsf(current.yawDeg - target.yawDeg) > PLANE_YAW_TOL_DEG)
+        return "arm_not_stationary";
     return NULL;
 }
 
@@ -134,10 +165,22 @@ static bool PlaneAligned(CameraPose current, CameraPose target)
 
 static const char *PreparePlane(const Transfer *job)
 {
+    CameraPose target = {.x=(uint16_t)job->x, .z=(uint16_t)job->baseZ, .yawDeg=job->y};
+    if (job->code == OP_PLANE_OPEN && !arm.holding)
+    {
+        const char *error = CheckStillOpen(target);
+        if (error) return error;
+        if (!Servo_InRange(SERVO_GRIP, CalibrationStore_GetAngle(GRIP_OPEN)))
+            return "gripper_uncalibrated";
+        arm.camera = target;
+        arm.openOnly = true;
+        arm.active = true;
+        arm.servoWaiting = false;
+        return NULL;
+    }
     CameraPose current;
     const char *error = ReadPlanePose(&current);
     if (error) return error;
-    CameraPose target = {.x=(uint16_t)job->x, .z=(uint16_t)job->baseZ, .yawDeg=job->y};
     float startYaw = arm.plane && arm.holding ? arm.planeStartYaw : current.yawDeg;
     if (!NearArmPhase(ROBOT_Z_ID, current.z, target.z, ARM_POINT_TOL))
         return "z_hold_mismatch";
@@ -370,6 +413,7 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
 /* 机械臂在升降和夹持过程中也要刷新已发出的角度，独立于串口轮询。 */
 const char *Operator_Service(void)
 {
+    if (arm.openOnly) return CheckStillOpen(arm.camera);
     if (!arm.active && !arm.holding) return NULL;
     if (!arm.look && !arm.plane && (!isfinite(lift.zeroMm) || !isfinite(reach.zeroMm)))
         return "axis_reference_lost";
@@ -588,6 +632,14 @@ static HAL_StatusTypeDef MoveServo(ServoPoint point, const char **reason)
 static HAL_StatusTypeDef MovePlane(OperatorCode code, const char **reason)
 {
     HAL_StatusTypeDef status;
+    if (arm.openOnly)
+    {
+        const char *error = CheckStillOpen(arm.camera);
+        if (error) return Fail(reason, error);
+        status = MoveServo(GRIP_OPEN, reason);
+        if (status == HAL_OK) arm.openOnly = arm.active = false;
+        return status;
+    }
     if (code == OP_PLANE_OPEN)
     {
         CameraPose current;
@@ -671,6 +723,11 @@ HAL_StatusTypeDef Operator_Step(const Transfer *job, OperatorStage stage, const 
 HAL_StatusTypeDef Operator_Stop(void)
 {
     Servo_Hold();
+    if (arm.openOnly)
+    {
+        arm.openOnly = arm.active = arm.servoWaiting = false;
+        return HAL_OK;
+    }
     bool ok = DM_Stop();
     if (arm.active || arm.holding)
     {

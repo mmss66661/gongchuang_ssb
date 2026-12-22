@@ -13,7 +13,8 @@ typedef enum
 
 typedef enum
 {
-    OP_FETCH = 51, OP_PLACE = 52, OP_RETRIEVE = 53, OP_STACK = 54, OP_MOVE = 55
+    OP_FETCH = 51, OP_PLACE = 52, OP_RETRIEVE = 53, OP_STACK = 54, OP_MOVE = 55,
+    OP_PLANE_ALIGN = 56, OP_PLANE_OPEN = 57
 } OperatorCode;
 
 typedef struct
@@ -23,7 +24,7 @@ typedef struct
     bool hasId;
     uint32_t mech;             /* stop 省略 mech 时为 0，表示全车 */
     OperatorCode code;
-    float x, y, z;             /* m：51~54 为底面高度，55 为末端高度，(0,0,0.25) 保留给拍照位 */
+    float x, y, z;             /* 51~55 用米，56~57 用 X 单圈、达妙角度、Z 锁定单圈 */
     float angle, speed;        /* 度，度/秒 */
     const char *text;          /* 指向原行内解码的 UTF-8，下一行开始时失效 */
 } Request;

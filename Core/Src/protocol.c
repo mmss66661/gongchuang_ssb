@@ -285,9 +285,13 @@ bool Protocol_Parse(char *line, Request *req)
             req->x = f[PX].number;
             req->y = f[PY].number;
             req->z = f[PZ].number;
-            return f[MECH].isInteger && req->mech == ROBOT_OPERATOR_ID &&
-                   f[CODE].isInteger && req->code >= OP_FETCH && req->code <= OP_MOVE &&
-                   f[PX].isNumber && f[PY].isNumber && f[PZ].isNumber;
+            if (!f[MECH].isInteger || req->mech != ROBOT_OPERATOR_ID ||
+                !f[CODE].isInteger || req->code < OP_FETCH || req->code > OP_PLANE_OPEN ||
+                !f[PX].isNumber || !f[PY].isNumber || !f[PZ].isNumber) return false;
+            if (req->code >= OP_PLANE_ALIGN)
+                return f[PX].isInteger && f[PX].integer <= UINT16_MAX &&
+                       f[PZ].isInteger && f[PZ].integer <= UINT16_MAX;
+            return true;
         case CMD_DISPLAY:
             req->text = f[TEXT].string;
             return req->text != NULL;

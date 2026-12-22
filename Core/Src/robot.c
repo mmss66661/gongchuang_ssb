@@ -53,7 +53,7 @@ static const char *Stage(void)
 
 static void Send(const char *kind, const uint32_t *id, bool ok, const char *data)
 {
-    char frame[288];
+    char frame[352];
     char idField[28] = "";
     if (id) snprintf(idField, sizeof(idField), ",\"id\":%lu", (unsigned long)*id);
     int n = snprintf(frame, sizeof(frame),
@@ -70,7 +70,7 @@ static void Fail(Command type, uint32_t id, const char *stage, const char *reaso
     char data[192];
     if (!reason || strlen(reason) > 48 || strpbrk(reason, "\"\\\n\r\t")) reason = "device_error";
     if (type == CMD_ACTUATE && active.type == type && active.id == id &&
-        active.transfer.code != OP_MOVE && strcmp(stage, Stage()) == 0)
+        active.transfer.code < OP_MOVE && strcmp(stage, Stage()) == 0)
         snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\",\"slot\":%u,"
                  "\"count\":%u,\"head\":%u,\"committed\":%s", stage, reason,
                  (unsigned)active.transfer.slot, (unsigned)deck.count, (unsigned)deck.head,
@@ -118,10 +118,10 @@ static void LinkFault(const char *reason)
 static const char *PrepareTransfer(const Request *request)
 {
     active.committed = false;
-    if (request->code == OP_MOVE)
+    if (request->code >= OP_MOVE)
     {
         active.stage = MOVE_TOOL;
-        active.transfer = (Transfer){.code=OP_MOVE, .x=request->x, .y=request->y, .baseZ=request->z};
+        active.transfer = (Transfer){.code=request->code, .x=request->x, .y=request->y, .baseZ=request->z};
         return Operator_Prepare(&active.transfer);
     }
     bool load = request->code == OP_FETCH || request->code == OP_RETRIEVE;
@@ -148,14 +148,22 @@ static void Dispatch(const Request *request)
     {
         case CMD_PING:
         {
-            char data[180];
+            char data[260];
+            uint16_t x, z;
+            int32_t yaw;
+            char plane[80] = "null";
+            const char *planeError = Operator_PlaneFeedback(&x, &z, &yaw);
+            if (!planeError)
+                snprintf(plane, sizeof(plane), "{\"x\":%u,\"z\":%u,\"yaw_mdeg\":%ld}",
+                         (unsigned)x, (unsigned)z, (long)yaw);
             snprintf(data, sizeof(data), "\"count\":%u,\"head\":%u,\"last_id\":%lu,\"last_slot\":%u,"
-                     "\"arm_calibrated\":%s,\"look_confirmed\":%s,\"holding\":%s",
+                     "\"arm_calibrated\":%s,\"look_confirmed\":%s,\"holding\":%s,"
+                     "\"plane\":%s,\"plane_error\":\"%s\"",
                      (unsigned)deck.count, (unsigned)deck.head,
                      (unsigned long)deck.lastId, deck.lastSlot,
                      Operator_Calibrated() ? "true" : "false",
                      Calibration_CameraReady() ? "true" : "false",
-                     Operator_Holding() ? "true" : "false");
+                     Operator_Holding() ? "true" : "false", plane, planeError ? planeError : "");
             Send(kind, &request->id, true, data);
             return;
         }
@@ -267,8 +275,12 @@ static void PollTransfer(void)
 
     if (active.stage == MOVE_TOOL)
     {
-        Send("actuate_done", &active.id, true, Operator_IsLook(&active.transfer) ?
-             "\"stage\":\"look\",\"holding\":true" : "\"stage\":\"moved\",\"holding\":true");
+        const char *stage = Operator_IsLook(&active.transfer) ? "look" : "moved";
+        if (active.transfer.code == OP_PLANE_ALIGN) stage = "plane_aligned";
+        if (active.transfer.code == OP_PLANE_OPEN) stage = "gripper_open";
+        char data[56];
+        snprintf(data, sizeof(data), "\"stage\":\"%s\",\"holding\":true", stage);
+        Send("actuate_done", &active.id, true, data);
         active.type = CMD_UNKNOWN;
         return;
     }

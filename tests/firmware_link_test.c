@@ -24,6 +24,7 @@ static int32_t queued[5];
 static uint32_t driveReadyMs;
 static bool drivePending, displayedHostOnline;
 static unsigned rpm, servo, jog, stops;
+static unsigned liftMoves, wheelMoves, trayMoves;
 static bool saved, failStop, stale;
 static CameraPose pose;
 static DmFeedback dm={.online=true,.angleValid=true,.positionMode=true,.state=1,.positionRad=-3.14f,.maxRad=12.5f};
@@ -69,7 +70,11 @@ uint16_t Servo_Commanded(ServoId id){return 90;}
 void Servo_Hold(void){}
 void Servo_Poll(void){}
 bool Servo_Busy(ServoId id){return false;}
-HAL_StatusTypeDef Servo_Move(ServoId id,uint16_t angle){servo++;return HAL_OK;}
+HAL_StatusTypeDef Servo_Move(ServoId id,uint16_t angle){
+    servo++;
+    if(id==SERVO_TRAY)trayMoves++;
+    return HAL_OK;
+}
 HAL_StatusTypeDef ZDT_PollEncoder(uint8_t id,uint16_t *p){*p=phase[id];return HAL_OK;}
 bool ZDT_MonitorPoll(void){
     if(tick%40==0){ArmEncoder_Poll(5);ArmEncoder_Poll(6);}
@@ -96,12 +101,14 @@ HAL_StatusTypeDef ZDT_PollFlags(uint8_t a,uint8_t *f)
 HAL_StatusTypeDef ZDT_PollEnable(uint8_t a){return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){*p=counts[a];return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t a,int32_t p,uint16_t r,uint8_t acc){
+    if(a==ROBOT_Z_ID)liftMoves++;
     counts[a]=lround(p*65536./3200);
     phase[a]=(uint16_t)(counts[a]+offsets[a]);
     return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollJog(uint8_t a,uint8_t d,uint16_t n){
     assert(n<=256&&n>0);jog++;
+    if(a==ROBOT_Z_ID)liftMoves++;
     if(!stale){
         int32_t delta=(d?-1:1)*lround(n*65536./3200);
         phase[a]+=delta;
@@ -110,7 +117,7 @@ HAL_StatusTypeDef ZDT_PollJog(uint8_t a,uint8_t d,uint16_t n){
     return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollQueue(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n){
-    assert(a>=1&&a<=4);queued[a]=d?-(int)n:(int)n;rpm=r;return HAL_OK;
+    assert(a>=1&&a<=4);wheelMoves++;queued[a]=d?-(int)n:(int)n;rpm=r;return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollSync(void){
     drivePending=true;
@@ -247,6 +254,37 @@ static void CheckJogStallFlags(void)
     assert(!Calibration_Active());
 }
 
+static void CheckPlanarArm(void)
+{
+    phase[ROBOT_X_ID]=50000;
+    phase[ROBOT_Z_ID]=51000;
+    dm.positionRad=101.9f/57.29577951f;
+    dm.state=1;
+    poll(12);
+    unsigned savedLift=liftMoves, savedWheels=wheelMoves, savedTray=trayMoves;
+    unsigned savedJog=jog, savedServo=servo;
+    send("{\"t\":\"ping\",\"id\":71}\n",2);
+    expect("\"plane\":{\"x\":50000,\"z\":51000,\"yaw_mdeg\":");
+    send("{\"t\":\"actuate\",\"id\":72,\"mech\":5,\"code\":57,\"params\":{\"x\":50000,\"y\":101.9,\"z\":51000}}\n",4);
+    expect("plane_not_aligned");
+    send("{\"t\":\"actuate\",\"id\":73,\"mech\":5,\"code\":56,\"params\":{\"x\":50600,\"y\":103.5,\"z\":51100}}\n",4);
+    expect("z_hold_mismatch");
+    send("{\"t\":\"actuate\",\"id\":74,\"mech\":5,\"code\":56,\"params\":{\"x\":53000,\"y\":103.5,\"z\":51000}}\n",4);
+    expect("plane_step_range");
+    assert(jog==savedJog && servo==savedServo);
+    send("{\"t\":\"actuate\",\"id\":75,\"mech\":5,\"code\":56,\"params\":{\"x\":50600,\"y\":103.5,\"z\":51000}}\n",140);
+    expect("plane_aligned");
+    assert(jog>savedJog && abs((int)phase[ROBOT_X_ID]-50600)<=ARM_POINT_TOL);
+    assert(fabsf(dm.positionRad*57.29577951f-103.5f)<.1f && servo==savedServo);
+    savedJog=jog;
+    send("{\"t\":\"actuate\",\"id\":76,\"mech\":5,\"code\":57,\"params\":{\"x\":50600,\"y\":103.5,\"z\":51000}}\n",20);
+    expect("gripper_open");
+    assert(servo==savedServo+1 && jog==savedJog && liftMoves==savedLift &&
+           wheelMoves==savedWheels && trayMoves==savedTray && phase[ROBOT_Z_ID]==51000);
+    send("{\"t\":\"stop\",\"id\":77,\"mech\":5}\n",3);
+    expect("stop_done");
+}
+
 int main(void){
     buttons=128;
     Robot_Init();poll(12);
@@ -290,7 +328,7 @@ int main(void){
     poll(12);send(LOOK,2);expect("axis_stall");
     motorStatus[ROBOT_X_ID]=ZDT_STATUS_STALL;
     phase[6]=15000;poll(12);send(LOOK,2);expect("look_out_of_range");
-    send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":56,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
+    send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":58,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
     expect("invalid_request");
     send(FETCH,1);expect("arm_uncalibrated");
 #ifdef TEST_GEOMETRY
@@ -320,5 +358,7 @@ int main(void){
     CheckJogStallFlags();
     CheckReferenceCapture();
     CheckCadReferences();
-    puts("PASS idle boot, offline action completion, action timeout, measured limits and stall status");
+    tap(128,9);tap(128,9);
+    CheckPlanarArm();
+    puts("PASS startup, link, calibration, planar alignment and grip-only opening");
 }

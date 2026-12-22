@@ -13,7 +13,7 @@ typedef enum
 typedef struct
 {
     OperatorCode code;
-    float x, y, baseZ; /* 米。取放传物料底面，OP_MOVE 直接传末端高度。 */
+    float x, y, baseZ; /* 51~55 用米；56~57 为 X 单圈、达妙角度、Z 锁定单圈。 */
     uint8_t slot;      /* 0..2 */
     bool loading;      /* true: 外部 -> 甲板，false: 甲板 -> 外部 */
 } Transfer;
@@ -24,6 +24,7 @@ bool Operator_Calibrated(void);
 const char *Operator_Service(void);
 bool Operator_Holding(void);
 bool Operator_IsLook(const Transfer *job);
+const char *Operator_PlaneFeedback(uint16_t *x, uint16_t *z, int32_t *yawMilliDeg);
 
 /* 每次只推进当前阶段。HAL_BUSY 等待下次轮询，HAL_OK 表示到位已确认。
  * 失败时 reason 为静态英文标识，如 grip_empty、limit_switch。 */

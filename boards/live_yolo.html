@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机械臂相机 · YOLO 实时预览</title>
+<style>
+  :root{color-scheme:dark;background:#10161b;color:#e4eceb;font:15px/1.55 system-ui,sans-serif}
+  body{margin:0;padding:28px 24px}
+  main{max-width:1120px;margin:auto}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+  h1{font-size:24px;margin:0}
+  button{font:inherit;padding:7px 13px;border:1px solid #426861;border-radius:7px;background:#234b3f;color:#ecfff7;cursor:pointer}
+  button:disabled{opacity:.5}
+  #stage{width:100%;aspect-ratio:16/9;background:#080c10;border:1px solid #364349;border-radius:12px;overflow:hidden;display:grid;place-items:center}
+  img{width:100%;height:100%;object-fit:contain}
+  #meta{color:#aed3cb;margin:.8rem 0 .15rem}
+  #detail{color:#f4ac89;margin:.1rem 0}
+  #boxes{display:flex;gap:.35rem;flex-wrap:wrap;margin-top:.4rem}
+  span.badge{border:1px solid #49635d;padding:2px 8px;border-radius:6px}
+  [hidden]{display:none!important}
+</style>
+<main>
+  <header><h1>机械臂相机 · YOLO</h1><button id="toggle" disabled>暂停相机</button></header>
+  <div id="stage">
+    <div id="placeholder">正在打开摄像头</div>
+    <img id="frame" alt="机械臂相机实时画面及 YOLO 检测框" hidden>
+  </div>
+  <p id="meta" aria-live="polite">正在加载模型</p>
+  <p id="detail"></p>
+  <div id="boxes" aria-label="检测结果"></div>
+</main>
+<script>
+  const canvas = document.querySelector('#frame');
+  const placeholder = document.querySelector('#placeholder');
+  const toggle = document.querySelector('#toggle');
+  const meta = document.querySelector('#meta');
+  const detail = document.querySelector('#detail');
+  const boxes = document.querySelector('#boxes');
+  const names = {black:'黑色',blue:'蓝色',green:'绿色',lightblue:'浅蓝',red:'红色',
+                 yellow:'黄色',ring_1:'1 号环',ring_2:'2 号环',ring_3:'3 号环'};
+  const states = {opening:'正在打开摄像头',paused:'相机已暂停',error:'相机读取失败',live:'实时'};
+  let paused = false, lastFrame = 0, lastSummary = '', objectUrl = null;
+  toggle.onclick = async () => {
+    toggle.disabled = true;
+    try { await fetch(paused ? '/resume' : '/pause', {method:'POST'}); }
+    catch { detail.textContent = '预览服务未响应'; }
+  };
+  async function poll() {
+    try {
+      const status = await (await fetch('/status', {cache:'no-store'})).json();
+      paused = status.state === 'paused' || status.state === 'error';
+      toggle.textContent = paused ? '恢复相机' : '暂停相机';
+      toggle.disabled = false;
+      detail.textContent = status.detail || '';
+      if (status.frame && status.frame !== lastFrame) {
+        const res = await fetch('/frame.jpg', {cache:'no-store'});
+        if (res.ok) {
+          const next = URL.createObjectURL(await res.blob());
+          canvas.src = next;
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          objectUrl = next;
+          lastFrame = status.frame;
+          canvas.hidden = false;
+          placeholder.hidden = true;
+        }
+      }
+      const summary = status.state === 'live' ?
+        '实时 · ' + status.capture + ' → 640×360 · ' + status.infer_ms +
+        ' ms' + (status.fps ? ' · ' + status.fps + ' FPS' : '') :
+        (states[status.state] || status.state);
+      if (summary !== lastSummary) { meta.textContent = summary; lastSummary = summary; }
+      boxes.replaceChildren(...(status.detections || []).map(d => {
+        const el = document.createElement('span');
+        el.className = 'badge';
+        el.textContent = (names[d.label] || d.label) + ' ' + Math.round(100*d.score) + '%';
+        return el;
+      }));
+    } catch { detail.textContent = '预览服务未响应'; }
+    setTimeout(poll, 85);
+  }
+  poll();
+</script>
+</html>

@@ -420,6 +420,12 @@ static void CheckRingRoundTrip(void)
 #endif
 
 int main(void){
+#ifndef TEST_GEOMETRY
+    /* 实车右侧姿态和反馈增量决定角度转换。测试几何另用虚拟坐标。 */
+    assert(fabsf(ARM_YAW_ZERO_DEG-180.0f)<.01f);
+    assert(fabsf(ARM_YAW_ZERO_DEG-90.0f*ARM_YAW_RATIO-90.0f)<.01f);
+    assert(ARM_YAW_RATIO>0);
+#endif
     buttons=128;
     Robot_Init();poll(12);
     buttons=0;poll(8);

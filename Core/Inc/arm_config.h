@@ -31,10 +31,10 @@ extern ArmAxis lift, reach;
 #define ARM_LIFT_DEFAULT  {ROBOT_Z_ID, GEO_Z_MM_PER_REV, NAN, NAN, NAN, 30}
 #define ARM_REACH_DEFAULT {ROBOT_X_ID, GEO_X_MM_PER_REV, NAN, NAN, NAN, 30}
 
-/* 达妙反馈为电机输出轴角度。车头正前方读数、逆时针方向和传动比均需实测。
- * 例如直接驱动且逆时针读数增加时，ARM_YAW_RATIO 为 +1。 */
-#define ARM_YAW_ZERO_DEG     NAN
-#define ARM_YAW_RATIO        1.0f   /* 达妙输出轴直连，逆时针为正 */
+/* 实测夹爪朝车右时，车体相对角为 -90°，达妙反馈 +90°。
+ * 输出轴直连，逆时针转动时反馈增加。由右侧实测姿态推得车头反馈 +180°。 */
+#define ARM_YAW_RATIO        1.0f
+#define ARM_YAW_ZERO_DEG     (90.0f + 90.0f * ARM_YAW_RATIO)
 #define ARM_YAW_MIN_DEG      NAN
 #define ARM_YAW_MAX_DEG      NAN
 #define ARM_YAW_SPEED_DPS    30.0f

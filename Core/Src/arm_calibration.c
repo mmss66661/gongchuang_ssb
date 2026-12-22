@@ -113,12 +113,15 @@ bool Calibration_Active(void)
 
 static bool IsJogPage(void)
 {
-    return view.page == CAL_LOW || view.page == CAL_HIGH || view.page == CAL_REFERENCE;
+    return view.page == CAL_LOW || view.page == CAL_HIGH || view.page == CAL_REFERENCE ||
+           view.page == CAL_CAD_REFERENCE;
 }
 
 void Calibration_Init(void)
 {
     view = (CalView){.page = CAL_OFF};
+    lift = (ArmAxis)ARM_LIFT_DEFAULT;
+    reach = (ArmAxis)ARM_REACH_DEFAULT;
     CalibrationStore_Load(&lift, &reach);
     ArmEncoder_Init();
     referenced = 0;
@@ -236,6 +239,7 @@ static void Confirm(void)
         case CAL_LOW:
         case CAL_HIGH:
         case CAL_REFERENCE:
+        case CAL_CAD_REFERENCE:
             /* 等下一次完整的状态、位置回包，拒绝上次屏幕刷新的旧数值。 */
             captureRequested = true;
             break;
@@ -319,7 +323,21 @@ static void FinishCapture(int64_t counts)
     uint8_t id = view.axis->address;
     int64_t offset = capturedPosition - counts;
     captureRequested = false;
-    if (view.page == CAL_REFERENCE)
+    if (view.page == CAL_CAD_REFERENCE)
+    {
+        ArmAxis axis = *view.axis;
+        if (!ArmCadFit(&axis, capturedPosition, counts))
+        {
+            Fault("CAD基准超出范围");
+            return;
+        }
+        *view.axis = axis;
+        ArmEncoder_SetReference(id, offset);
+        referenced |= 1u << id;
+        Page(CAL_DONE);
+        view.notice = "CAD基准已对齐";
+    }
+    else if (view.page == CAL_REFERENCE)
     {
         view.axis->zeroMm = ArmMotorCoordinate(view.axis->address, view.axis->minMm) -
                             (float)counts * view.axis->mmPerRev / ZDT_POSITION_COUNTS_PER_REV;
@@ -665,6 +683,9 @@ static void SingleTap(uint8_t key)
         else if (key == KEY_PLUS || key == KEY_MINUS) AdjustServo(key, 1);
         else if (key == KEY_OK) PreviewServo();
     }
+    else if ((view.page == CAL_LOW && key == KEY_PLUS) ||
+             (view.page == CAL_EXISTING && key == KEY_MINUS))
+        Page(CAL_CAD_REFERENCE);
     else if (key == KEY_OK) Confirm();
     else if (key == KEY_PLUS || key == KEY_MINUS)
     {

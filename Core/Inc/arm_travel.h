@@ -101,4 +101,34 @@ static inline uint16_t ArmJogRpm(uint8_t id, uint16_t pulses)
     return id == ROBOT_Z_ID ? ARM_Z_JOG_RPM : ARM_X_JOG_RPM;
 }
 
+/* 通过旧首槽交接的 0x31 示教值，把 CAD 坐标换算到本次上电的 0x36 零点。 */
+static inline bool ArmCadFit(ArmAxis *axis, int32_t position, int64_t counts)
+{
+    uint8_t id = axis->address;
+    int32_t anchor;
+    if (!ArmPositionAllowed(id, position, 0) ||
+        !ArmPhasePosition(id, id == ROBOT_X_ID ? ARM_DROP_X : ARM_DROP_Z, &anchor))
+        return false;
+
+    float anchorMm = GEO_CAD_SLOT_FLOOR_MM + GEO_CAD_GRIP_ABOVE_BASE_MM;
+    float scale = GEO_Z_MM_PER_REV;
+    if (id == ROBOT_X_ID)
+    {
+        anchorMm = ArmMotorCoordinate(id, hypotf(GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM));
+        scale = GEO_X_MM_PER_REV;
+    }
+    float perCount = scale / ZDT_POSITION_COUNTS_PER_REV;
+    int32_t lower = ArmTravelMin(id) + ARM_LIMIT_MARGIN;
+    int32_t upper = ArmTravelMax(id) - ARM_LIMIT_MARGIN;
+    float a = ArmMeasuredCoordinate(id, anchorMm + (lower - anchor) * perCount);
+    float b = ArmMeasuredCoordinate(id, anchorMm + (upper - anchor) * perCount);
+    if (!isfinite(a) || !isfinite(b) || a == b) return false;
+
+    axis->minMm = fminf(a, b);
+    axis->maxMm = fmaxf(a, b);
+    axis->mmPerRev = scale;
+    axis->zeroMm = anchorMm + ((int64_t)position - anchor - counts) * perCount;
+    return true;
+}
+
 #endif

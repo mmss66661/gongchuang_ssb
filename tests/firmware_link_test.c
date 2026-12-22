@@ -198,6 +198,34 @@ static void CheckReferenceCapture(void)
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,-1234,32500));
 }
 
+static void CheckCadReferences(void)
+{
+    unsigned sentJog=jog, sentServo=servo;
+    tap(128,9); /* 从上次标定结果返回选轴 */
+    phase[ROBOT_X_ID]=50100;
+    counts[ROBOT_X_ID]=-5421;
+    tap(4,9);tap(16,9);
+    assert(Calibration_View()->page==CAL_CAD_REFERENCE);
+    tap(64,9);poll(55);
+    assert(Calibration_View()->page==CAL_DONE);
+    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID,-5421,50100));
+    assert(fabsf(reach.minMm-180.1753f)<.01f && fabsf(reach.maxMm-211.9840f)<.01f);
+    float atDrop=Kin_AxisMm((KinScale){reach.mmPerRev,reach.zeroMm},
+                           counts[ROBOT_X_ID]+(ARM_DROP_X-50100),ZDT_POSITION_COUNTS_PER_REV);
+    assert(fabsf(ArmMeasuredCoordinate(ROBOT_X_ID,atDrop)-190.9376f)<.01f);
+
+    tap(128,9);
+    phase[ROBOT_Z_ID]=1000;
+    counts[ROBOT_Z_ID]=32019;
+    tap(1,9);tap(32,9);
+    assert(Calibration_View()->page==CAL_CAD_REFERENCE);
+    tap(64,9);poll(55);
+    assert(Calibration_View()->page==CAL_DONE);
+    assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,32019,66536));
+    assert(fabsf(lift.minMm-132.3071f)<.01f && fabsf(lift.maxMm-181.6845f)<.01f);
+    assert(jog==sentJog && servo==sentServo && !Operator_Calibrated());
+}
+
 static void CheckJogStallFlags(void)
 {
     phase[ROBOT_Z_ID]=50000;
@@ -291,5 +319,6 @@ int main(void){
     CheckManualJog();
     CheckJogStallFlags();
     CheckReferenceCapture();
+    CheckCadReferences();
     puts("PASS idle boot, offline action completion, action timeout, measured limits and stall status");
 }

@@ -297,7 +297,7 @@ static void CalibrationScreen(const CalView *cal)
             Measurement(5, "总行程", axis->maxMm - axis->minMm);
             if (cal->page == CAL_EXISTING)
             {
-                Text(6, 6, "K5/K6 切换  K7 确认", LABEL);
+                Text(6, 6, "K5 两点 K6 CAD", LABEL);
                 Text(7, 6, cal->newCalibration ? "重新两点标定" : "对齐已有下限", GREEN);
             }
             else if (cal->page == CAL_REVIEW)
@@ -311,7 +311,9 @@ static void CalibrationScreen(const CalView *cal)
         case CAL_LOW:
         case CAL_HIGH:
         case CAL_REFERENCE:
-            if (cal->page == CAL_REFERENCE) Measurement(2, "对齐下限", cal->axis->minMm);
+        case CAL_CAD_REFERENCE:
+            if (cal->page == CAL_CAD_REFERENCE) Text(2, 6, "首槽交接 CAD基准", WHITE);
+            else if (cal->page == CAL_REFERENCE) Measurement(2, "对齐下限", cal->axis->minMm);
             else if (cal->page == CAL_LOW) Text(2, 6, z ? "点动至安全低位" : "点动至安全内端", WHITE);
             else Text(2, 6, z ? "点动至安全高位" : "点动至安全外端", WHITE);
             EncoderRow(3);
@@ -324,8 +326,13 @@ static void CalibrationScreen(const CalView *cal)
             else Text(4, 116, cal->moving ? "点动中" : "已停止", cal->moving ? AMBER : LABEL);
             Text(5, 6, z ? "K1 上升   K2 下降" : "K3 伸出   K4 收回", WHITE);
             Text(6, 6, "松手停止 最长五秒", LABEL);
-            Text(7, 6, cal->enabled ? "K7 记录毫米标定点" : "K7 使能", GREEN);
-            if (!cal->notice) Text(8, 6, "单圈原值 0 - 65535", LABEL);
+            Text(7, 6, !cal->enabled ? "K7 使能" :
+                 cal->page == CAL_CAD_REFERENCE ? "K7 确认 CAD 基准" : "K7 记录毫米标定点", GREEN);
+            if (!cal->notice)
+            {
+                Text(8, 6, cal->page == CAL_LOW ? "K5 使用 CAD 基准" :
+                     cal->page == CAL_CAD_REFERENCE ? "本次上电有效" : "单圈原值 0 - 65535", LABEL);
+            }
             break;
         case CAL_LOW_MM:
         case CAL_HIGH_MM:

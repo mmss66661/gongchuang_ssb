@@ -22,6 +22,13 @@
 #define GEO_TRAY_RADIUS_MM        52.0f
 #define GEO_TRAY_SLOT_DEG         120.0f
 
+/* 离线装配以 CAD 最外侧杯位为第一槽，对应旧示教的首槽交接。
+ * 底面高包含料盘安装耳上移 8 mm 和四轮落地修正 4.81 mm。 */
+#define GEO_CAD_SLOT1_F_MM        (-2.4632f)
+#define GEO_CAD_SLOT1_L_MM        190.92175f
+#define GEO_CAD_SLOT_FLOOR_MM     (94.3213f + 8.0f + 4.81f)
+#define GEO_CAD_GRIP_ABOVE_BASE_MM 30.0f   /* 60 mm 初赛物料的中部夹持假设 */
+
 /* 夹爪两侧末级齿轮中心距，及 CAD 当前姿态内弧两端圆心中点相对同侧齿轴的分量。 */
 #define GEO_JAW_PIVOT_MM          27.0f
 #define GEO_JAW_OUT_MM            35.01216f

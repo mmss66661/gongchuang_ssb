@@ -23,7 +23,9 @@ const char *Operator_Prepare(const Transfer *job);
 bool Operator_Calibrated(void);
 const char *Operator_Service(void);
 bool Operator_Holding(void);
-bool Operator_IsLook(const Transfer *job);
+const char *Operator_ObserveLook(void);
+bool Operator_LookReady(void);
+void Operator_ResetLook(void);
 const char *Operator_PlaneFeedback(uint16_t *x, uint16_t *z, int32_t *yawMilliDeg);
 
 /* 每次只推进当前阶段。HAL_BUSY 等待下次轮询，HAL_OK 表示到位已确认。

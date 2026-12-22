@@ -9,7 +9,6 @@
 void ArmEncoder_Init(void);
 HAL_StatusTypeDef ArmEncoder_Poll(uint8_t id);
 bool ArmEncoder_Get(uint8_t id, uint16_t *phase);
-bool ArmEncoder_Sample(uint8_t id, uint16_t *phase, uint32_t *updatedMs);
 
 /* 毫米标定时配对 0x31 和 0x36，参考关系只在当前上电有效。 */
 void ArmEncoder_SetReference(uint8_t id, int64_t offset);

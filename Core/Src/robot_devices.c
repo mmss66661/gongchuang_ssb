@@ -1,6 +1,5 @@
 #include "robot_devices.h"
 #include "arm_config.h"
-#include "arm_calibration.h"
 #include <stdlib.h>
 #include "arm_encoder.h"
 #include "arm_travel.h"
@@ -18,10 +17,10 @@
 #define PLANE_YAW_TOL_DEG   0.45f
 #define PLANE_YAW_SPEED_DPS 8.0f
 
-static float YawSpeed(bool look, bool plane)
+static float YawSpeed(bool plane)
 {
     if (plane) return PLANE_YAW_SPEED_DPS * DEG_TO_RAD;
-    return ARM_YAW_SPEED_DPS * DEG_TO_RAD * (look ? 1.0f : fabsf(ARM_YAW_RATIO));
+    return ARM_YAW_SPEED_DPS * DEG_TO_RAD * fabsf(ARM_YAW_RATIO);
 }
 
 typedef struct
@@ -42,7 +41,7 @@ static struct
 {
     ArmPose source, dest;
     CameraPose camera;
-    bool look, plane, openOnly, holding, initialMatch;
+    bool plane, openOnly, holding;
     int32_t startPhase, lastPosition;
     uint8_t stepDirection;
     int64_t axisCounts;
@@ -54,6 +53,12 @@ static struct
     unsigned stableFrames, step;
     AxisPhase phase;
 } arm;
+
+static struct
+{
+    bool valid;
+    CameraPose pose;
+} observation;
 
 static bool InRange(float value, float min, float max)
 {
@@ -91,11 +96,6 @@ static bool NearArmPhase(uint8_t id, uint16_t actual, uint16_t target, int toler
     return ArmPhasePosition(id, actual, &measuredPosition) &&
            ArmPhasePosition(id, target, &targetPosition) &&
            abs(measuredPosition - targetPosition) <= tolerance;
-}
-
-static bool InCameraReturnArc(float yaw)
-{
-    return InRange(yaw, ARM_CAMERA_YAW_MIN, ARM_CAMERA_YAW_MAX);
 }
 
 /* 平面调试只读取 Z，并要求 Z 已使能且停在自己的目标位置。 */
@@ -162,6 +162,41 @@ static const char *CheckStillOpen(CameraPose target)
     return NULL;
 }
 
+static const char *ReadObservation(CameraPose *current)
+{
+    const char *error = ReadArmFeedback(current);
+    if (error) return error;
+    if (!(ZDT_GetFeedback(ROBOT_X_ID).flags & ZDT_STATUS_AT_TARGET))
+        return "x_not_stationary";
+    CameraPose prior = observation.pose;
+    if (observation.valid &&
+        (!RawPhaseNear(current->x, prior.x) || !RawPhaseNear(current->z, prior.z) ||
+         fabsf(current->yawDeg - prior.yawDeg) > ARM_YAW_TOL_DEG))
+        return "look_pose_changed";
+    return NULL;
+}
+
+/* 视觉端用首次拍照姿态做标定。本轮如果臂在不同位置，直接报告变化。 */
+const char *Operator_ObserveLook(void)
+{
+    CameraPose current;
+    const char *error = ReadObservation(&current);
+    if (error) return error;
+    if (!observation.valid)
+    {
+        observation.pose = current;
+        observation.valid = true;
+    }
+    return NULL;
+}
+
+bool Operator_LookReady(void)
+{
+    CameraPose current;
+    return ReadObservation(&current) == NULL;
+}
+void Operator_ResetLook(void) { observation.valid = false; }
+
 static bool PlaneAligned(CameraPose current, CameraPose target)
 {
     return NearArmPhase(ROBOT_X_ID, current.x, target.x, ARM_POINT_TOL) &&
@@ -208,7 +243,6 @@ static const char *PreparePlane(const Transfer *job)
 
     arm.camera = target;
     arm.planeStartYaw = startYaw;
-    arm.look = false;
     arm.plane = true;
     arm.holding = false;
     arm.active = true;
@@ -259,27 +293,13 @@ bool Operator_Calibrated(void)
            isfinite(trayPoint.xMm) && isfinite(trayPoint.yMm) && isfinite(trayPoint.baseZmm);
 }
 
-bool Operator_IsLook(const Transfer *job)
-{
-    /* 上位机固定的 LOOK_POSE 位于机械盲区，专用作示教位别名。 */
-    return job->code == OP_MOVE && job->x == 0 && job->y == 0 && job->baseZ == 0.25f;
-}
-
 bool Operator_Holding(void) { return arm.holding; }
 
 const char *Operator_Prepare(const Transfer *job)
 {
     if (job->code >= OP_PLANE_ALIGN) return PreparePlane(job);
-    bool tool = job->code == OP_MOVE, look = Operator_IsLook(job);
-    bool atSavedPose = false;
-    CameraPose saved = {0};
-    if (look)
-    {
-        if (!CalibrationStore_ReadCamera(&saved)) return "look_unset";
-        if (!Calibration_CameraReady()) return "look_turn_unconfirmed";
-        if (!CameraPoseAllowed(saved)) return "look_out_of_range";
-    }
-    else if (!(tool ? GeometryReady() : Operator_Calibrated())) return "arm_uncalibrated";
+    bool tool = job->code == OP_MOVE;
+    if (!(tool ? GeometryReady() : Operator_Calibrated())) return "arm_uncalibrated";
     if (!tool && job->slot > TRAY_THIRD - TRAY_FIRST) return "invalid_slot";
     if (!tool && !CalibrationStore_GripReady()) return "gripper_uncalibrated";
     for (unsigned i = TRAY_FIRST; !tool && i <= TRAY_THIRD; ++i)
@@ -293,46 +313,21 @@ const char *Operator_Prepare(const Transfer *job)
     if (!dm.angleValid || !isfinite(dm.positionRad) || !(dm.maxRad > 0)) return "yaw_no_feedback";
     if (!dm.positionMode) return "yaw_mode";
     if (dm.state > 1) return "yaw_fault";
-    if (look)
+    if (!ReadArmPosition(ROBOT_X_ID, NULL) || !ReadArmPosition(ROBOT_Z_ID, NULL))
+        return "axis_out_of_range";
+    float current = (dm.positionRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
+    if (!InRange(current, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG)) return "yaw_out_of_range";
+    ArmPoint external = {job->x * 1000.0f, job->y * 1000.0f, job->baseZ * 1000.0f};
+    ArmPoint slot = trayPoint;
+    if (!AxisPulses(&lift, ARM_CLEAR_Z_MM, NULL) ||
+        !AxisPulses(&reach, ARM_PARK_RADIUS_MM, NULL)) return "target_out_of_range";
+    if (tool)
     {
-        CameraPose current = {.yawDeg = dm.positionRad * RAD_TO_DEG};
-        if (!ArmEncoder_Get(ROBOT_X_ID, &current.x) || !ArmEncoder_Get(ROBOT_Z_ID, &current.z))
-            return "look_no_feedback";
-        if (!CameraPoseAllowed(current) || fabsf(saved.yawDeg * DEG_TO_RAD) > dm.maxRad)
-            return "look_out_of_range";
-        ZDT_Feedback xf = ZDT_GetFeedback(ROBOT_X_ID), zf = ZDT_GetFeedback(ROBOT_Z_ID);
-        if (!xf.online || !zf.online) return "look_no_feedback";
-        if ((xf.flags | zf.flags) & ZDT_STATUS_STALL_PROTECTION) return "axis_stall";
-        if (!(xf.flags & zf.flags & ZDT_STATUS_ENABLED)) return "axis_disabled";
-        atSavedPose = NearArmPhase(ROBOT_X_ID, current.x, saved.x, ARM_POINT_TOL) &&
-                      NearArmPhase(ROBOT_Z_ID, current.z, saved.z, ARM_POINT_TOL) &&
-                      fabsf(current.yawDeg - saved.yawDeg) <= ARM_YAW_TOL_DEG;
-        /* 已在拍照位时只复核当前位置。异位自动回位沿用已验证的旧路径。 */
-        if (!atSavedPose &&
-            (!InCameraReturnArc(current.yawDeg) || !InCameraReturnArc(saved.yawDeg)))
-            return "look_pose_required";
-        arm.camera = saved;
+        if (!Solve(external, &arm.dest, current, dm.maxRad, true)) return "target_out_of_range";
     }
-    else
-    {
-        if (!ReadArmPosition(ROBOT_X_ID, NULL) || !ReadArmPosition(ROBOT_Z_ID, NULL))
-            return "axis_out_of_range";
-        float current = (dm.positionRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
-        if (!InRange(current, ARM_YAW_MIN_DEG, ARM_YAW_MAX_DEG)) return "yaw_out_of_range";
-        ArmPoint external = {job->x * 1000.0f, job->y * 1000.0f, job->baseZ * 1000.0f};
-        ArmPoint slot = trayPoint;
-        if (!AxisPulses(&lift, ARM_CLEAR_Z_MM, NULL) ||
-            !AxisPulses(&reach, ARM_PARK_RADIUS_MM, NULL)) return "target_out_of_range";
-        if (tool)
-        {
-            if (!Solve(external, &arm.dest, current, dm.maxRad, true)) return "target_out_of_range";
-        }
-        else if (!Solve(job->loading ? external : slot, &arm.source, current, dm.maxRad, false) ||
-                 !Solve(job->loading ? slot : external, &arm.dest, arm.source.yawDeg, dm.maxRad, false))
-            return "target_out_of_range";
-    }
-    arm.look = look;
-    arm.initialMatch = atSavedPose;
+    else if (!Solve(job->loading ? external : slot, &arm.source, current, dm.maxRad, false) ||
+             !Solve(job->loading ? slot : external, &arm.dest, arm.source.yawDeg, dm.maxRad, false))
+        return "target_out_of_range";
     arm.plane = false;
     arm.holding = false;
     arm.verified = arm.settled = arm.stableFrames = 0;
@@ -427,7 +422,7 @@ const char *Operator_Service(void)
 {
     if (arm.openOnly) return CheckStillOpen(arm.camera);
     if (!arm.active && !arm.holding) return NULL;
-    if (!arm.look && !arm.plane && (!isfinite(lift.zeroMm) || !isfinite(reach.zeroMm)))
+    if (!arm.plane && (!isfinite(lift.zeroMm) || !isfinite(reach.zeroMm)))
         return "axis_reference_lost";
     if (arm.plane)
     {
@@ -443,28 +438,6 @@ const char *Operator_Service(void)
         return "axis_out_of_range";
     DmFeedback dm = DM_Read();
     if (!dm.angleValid || !dm.positionMode || dm.state > 1) return "yaw_feedback";
-    if (arm.look && !arm.initialMatch &&
-        !InRange(dm.positionRad * RAD_TO_DEG, ARM_CAMERA_YAW_MIN - ARM_YAW_TOL_DEG,
-                 ARM_CAMERA_YAW_MAX + ARM_YAW_TOL_DEG)) return "yaw_out_of_range";
-    if (arm.look)
-    {
-        ZDT_Feedback xf = ZDT_GetFeedback(ROBOT_X_ID), zf = ZDT_GetFeedback(ROBOT_Z_ID);
-        if (!xf.online || !zf.online) return "look_no_feedback";
-        if ((xf.flags | zf.flags) & ZDT_STATUS_STALL_PROTECTION) return "axis_stall";
-        if (!(xf.flags & zf.flags & ZDT_STATUS_ENABLED)) return "axis_disabled";
-    }
-    if (arm.look && arm.step >= 1)
-    {
-        uint16_t x,z;
-        uint16_t targetZ = arm.holding || arm.step >= 5 ? arm.camera.z : ARM_CARRY_Z;
-        if (!ArmEncoder_Get(ROBOT_X_ID, &x) || !ArmEncoder_Get(ROBOT_Z_ID, &z) ||
-            (arm.step == 2 && !NearArmPhase(ROBOT_X_ID, x, ARM_HOME_X, 2 * ARM_POINT_TOL)) ||
-            (arm.step >= 4 && !NearArmPhase(ROBOT_X_ID, x, arm.camera.x, 2 * ARM_POINT_TOL)) ||
-            (arm.step != 4 && !NearArmPhase(ROBOT_Z_ID, z, targetZ, 2 * ARM_POINT_TOL)) ||
-            (arm.step >= 3 && fabsf(dm.positionRad - arm.camera.yawDeg * DEG_TO_RAD) >
-                              2 * ARM_YAW_TOL_DEG * DEG_TO_RAD))
-            return "look_drift";
-    }
     if (!arm.yawEnabled) return NULL;
     uint32_t now = HAL_GetTick();
     if (!dm.state)
@@ -474,7 +447,7 @@ const char *Operator_Service(void)
     }
     if (arm.targetSent && now - arm.lastCommandMs >= 10u)
     {
-        if (!DM_Position(arm.yawTarget, YawSpeed(arm.look, arm.plane)))
+        if (!DM_Position(arm.yawTarget, YawSpeed(arm.plane)))
             return "yaw_send";
         arm.lastCommandMs = now;
     }
@@ -494,7 +467,7 @@ static HAL_StatusTypeDef TurnTo(float target, const char **reason)
     if (dm.state != 1) return HAL_BUSY;
     if (!arm.targetSent || arm.yawTarget != target)
     {
-        if (!DM_Position(target, YawSpeed(arm.look, arm.plane)))
+        if (!DM_Position(target, YawSpeed(arm.plane)))
             return Fail(reason, "yaw_send");
         arm.targetSent = true;
         arm.yawTarget = target;
@@ -505,23 +478,22 @@ static HAL_StatusTypeDef TurnTo(float target, const char **reason)
     if (dm.sequence == arm.lastSequence) return HAL_BUSY;
     arm.lastSequence = dm.sequence;
     float error = fabsf(dm.positionRad - target) * RAD_TO_DEG /
-                  ((arm.look || arm.plane) ? 1 : fabsf(ARM_YAW_RATIO));
+                  (arm.plane ? 1 : fabsf(ARM_YAW_RATIO));
     float tolerance = arm.plane ? PLANE_YAW_TOL_DEG : ARM_YAW_TOL_DEG;
     arm.stableFrames = error <= tolerance ? arm.stableFrames + 1 : 0;
     return arm.stableFrames >= 3 ? HAL_OK : HAL_BUSY;
 }
 
-/* 在实测行程内展开 31 读数。每段发一次相对 FD，丢应答也先核对实际位移。
- * verifyOnly 用在重复拍照和最终复核，禁止从低位偷偷补水平位移。 */
-static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly, const char **reason)
+/* 平面对准只驱动 X。每段发一次相对 FD，丢应答也先核对实际位移。 */
+static HAL_StatusTypeDef MovePlaneX(uint16_t target, const char **reason)
 {
+    const uint8_t id = ROBOT_X_ID;
     HAL_StatusTypeDef status;
     uint8_t flags;
     int32_t targetPosition, position;
     if (!ArmPhasePosition(id, target, &targetPosition) ||
-        !ArmPositionAllowed(id, targetPosition, ARM_LIMIT_MARGIN) ||
-        (id == ROBOT_Z_ID && targetPosition < ARM_CAMERA_MIN_Z))
-        return Fail(reason, "look_out_of_range");
+        !ArmPositionAllowed(id, targetPosition, ARM_LIMIT_MARGIN))
+        return Fail(reason, "axis_out_of_range");
     switch (arm.phase)
     {
         case CHECK_AXIS:
@@ -538,8 +510,7 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
         {
             status = ArmEncoder_Poll(id);
             if (status != HAL_OK) break;
-            if (!ReadArmPosition(id, &position) ||
-                (id == ROBOT_Z_ID && position < ARM_CAMERA_MIN_Z)) return Fail(reason, "look_out_of_range");
+            if (!ReadArmPosition(id, &position)) return Fail(reason, "axis_out_of_range");
             if (arm.phase == VERIFY_AXIS)
             {
                 /* 到位标志配合两次稳定的 31 读数。以实际位置重算下一步，
@@ -568,11 +539,9 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
                 arm.settled = 0;
                 return HAL_OK;
             }
-            if (verifyOnly) return Fail(reason, "look_drift");
             arm.settled = 0;
             unsigned n = (unsigned)(abs(error)-24) * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV;
-            unsigned limit = arm.plane ? 32u : ARM_JOG_FAST_PULSES;
-            arm.pulses = (uint16_t)(n > limit ? limit : n);
+            arm.pulses = (uint16_t)(n > 32u ? 32u : n);
             arm.startPhase = position;
             arm.verified = 0;
             arm.stepDirection = error > 0 ? ZDT_MOTOR_DIR_CW : ZDT_MOTOR_DIR_CCW;
@@ -593,49 +562,18 @@ static HAL_StatusTypeDef CameraAxis(uint8_t id, uint16_t target, bool verifyOnly
 static HAL_StatusTypeDef MoveTool(const char **reason)
 {
     HAL_StatusTypeDef status;
-    if (arm.look)
+    switch (arm.step)
     {
-        /* 已在拍照位时只复核三轴，不反复升降。尚未使能的步进轴须先由操作者确认。 */
-        if (arm.initialMatch && arm.step == 0) arm.step = 5;
-        switch (arm.step)
-        {
-            case 0: status = CameraAxis(ROBOT_Z_ID, ARM_CARRY_Z, false, reason); break;
-            case 1: status = CameraAxis(ROBOT_X_ID, ARM_HOME_X, false, reason); break;
-            case 2: status = TurnTo(arm.camera.yawDeg * DEG_TO_RAD, reason); break;
-            case 3: status = CameraAxis(ROBOT_X_ID, arm.camera.x, false, reason); break;
-            case 4: status = CameraAxis(ROBOT_Z_ID, arm.camera.z, false, reason); break;
-            case 5: status = CameraAxis(ROBOT_X_ID, arm.camera.x, true, reason); break;
-            case 6: status = CameraAxis(ROBOT_Z_ID, arm.camera.z, true, reason); break;
-            case 7:
-            {
-                if (!arm.initialMatch)
-                    status = TurnTo(arm.camera.yawDeg * DEG_TO_RAD, reason);
-                else
-                {
-                    DmFeedback dm = DM_Read();
-                    status = fabsf(dm.positionRad * RAD_TO_DEG - arm.camera.yawDeg) <= ARM_YAW_TOL_DEG
-                             ? HAL_OK : Fail(reason, "look_drift");
-                }
-                break;
-            }
-            default: return Fail(reason, "look_state");
-        }
-    }
-    else
-    {
-        switch (arm.step)
-        {
-            case 0: status = AxisMove(&lift, fmaxf(ARM_CLEAR_Z_MM,arm.dest.heightMm), reason); break;
-            case 1: status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason); break;
-            case 2: status = TurnTo(arm.dest.motorRad, reason); break;
-            case 3: status = AxisMove(&reach, arm.dest.radiusMm, reason); break;
-            case 4: status = AxisMove(&lift, arm.dest.heightMm, reason); break;
-            case 5: status = TurnTo(arm.dest.motorRad, reason); break;
-            default: return Fail(reason, "tool_state");
-        }
+        case 0: status = AxisMove(&lift, fmaxf(ARM_CLEAR_Z_MM,arm.dest.heightMm), reason); break;
+        case 1: status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason); break;
+        case 2: status = TurnTo(arm.dest.motorRad, reason); break;
+        case 3: status = AxisMove(&reach, arm.dest.radiusMm, reason); break;
+        case 4: status = AxisMove(&lift, arm.dest.heightMm, reason); break;
+        case 5: status = TurnTo(arm.dest.motorRad, reason); break;
+        default: return Fail(reason, "tool_state");
     }
     if (status != HAL_OK) return status;
-    if (++arm.step < (arm.look ? 8u : 6u)) return HAL_BUSY;
+    if (++arm.step < 6u) return HAL_BUSY;
     arm.active = false;
     arm.holding = true;
     return HAL_OK;
@@ -683,7 +621,7 @@ static HAL_StatusTypeDef MovePlane(OperatorCode code, const char **reason)
             return HAL_BUSY;
         }
     }
-    else status = CameraAxis(ROBOT_X_ID, arm.camera.x, false, reason);
+    else status = MovePlaneX(arm.camera.x, reason);
 
     if (status != HAL_OK) return status;
     arm.active = false;
@@ -763,7 +701,6 @@ HAL_StatusTypeDef Operator_Stop(void)
     /* 停止后保持夹爪当前 PWM 和升降电机的保持力。 */
     arm.active = false;
     arm.holding = false;
-    arm.look = false;
     arm.plane = false;
     arm.yawEnabled = false;
     arm.targetSent = false;

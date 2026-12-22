@@ -162,7 +162,8 @@ static void Dispatch(const Request *request)
                      (unsigned)deck.count, (unsigned)deck.head,
                      (unsigned long)deck.lastId, deck.lastSlot,
                      Operator_Calibrated() ? "true" : "false",
-                     Calibration_CameraReady() ? "true" : "false",
+                     active.type == CMD_UNKNOWN && !Calibration_Active() && Operator_LookReady() ?
+                         "true" : "false",
                      Operator_Holding() ? "true" : "false", plane, planeError ? planeError : "");
             Send(kind, &request->id, true, data);
             return;
@@ -170,6 +171,7 @@ static void Dispatch(const Request *request)
         case CMD_STOP:
         {
             bool ok = Stop(request->mech, "stopped");
+            if (!request->mech) Operator_ResetLook();
             if (request->hasId)
             {
                 Send(kind, &request->id, ok, ok ? "" : "\"reason\":\"stop_failed\"");
@@ -208,6 +210,17 @@ static void Dispatch(const Request *request)
     if (active.type != CMD_UNKNOWN)
     {
         Fail(request->type, request->id, "dispatch", "busy");
+        return;
+    }
+
+    /* 上位机保留这组坐标作为拍照请求。直接读取在位反馈，不进入运动状态机。 */
+    if (request->type == CMD_ACTUATE && request->code == OP_MOVE &&
+        request->x == 0 && request->y == 0 && request->z == 0.25f)
+    {
+        const char *error = Operator_ObserveLook();
+        if (error) Fail(request->type, request->id, "look", error);
+        else Send(kind, &request->id, true, Operator_Holding() ?
+                  "\"stage\":\"look\",\"holding\":true" : "\"stage\":\"look\",\"holding\":false");
         return;
     }
 
@@ -275,7 +288,7 @@ static void PollTransfer(void)
 
     if (active.stage == MOVE_TOOL)
     {
-        const char *stage = Operator_IsLook(&active.transfer) ? "look" : "moved";
+        const char *stage = "moved";
         if (active.transfer.code == OP_PLANE_ALIGN) stage = "plane_aligned";
         if (active.transfer.code == OP_PLANE_OPEN) stage = "gripper_open";
         char data[56];

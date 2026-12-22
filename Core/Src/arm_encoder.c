@@ -47,16 +47,10 @@ HAL_StatusTypeDef ArmEncoder_Poll(uint8_t id)
 
 bool ArmEncoder_Get(uint8_t id, uint16_t *phase)
 {
-    return ArmEncoder_Sample(id, phase, NULL);
-}
-
-bool ArmEncoder_Sample(uint8_t id, uint16_t *phase, uint32_t *updatedMs)
-{
     const EncoderSample *sample = SampleFor(id);
     if (!sample || !phase || !sample->valid || HAL_GetTick() - sample->updatedMs >= PHASE_STALE_MS)
         return false;
     *phase = sample->phase;
-    if (updatedMs) *updatedMs = sample->updatedMs;
     return true;
 }
 

@@ -27,8 +27,7 @@ static bool drivePending, displayedHostOnline;
 static unsigned rpm, servo, jog, stops;
 static unsigned liftMoves, wheelMoves, trayMoves;
 static unsigned yawWrites;
-static bool saved, failStop, stale;
-static CameraPose pose;
+static bool failStop, stale;
 static DmFeedback dm={.online=true,.angleValid=true,.positionMode=true,.state=1,.positionRad=-3.14f,.maxRad=12.5f};
 static const char *rx="";
 static char tx[2048];
@@ -70,8 +69,6 @@ bool CalibrationStore_GripReady(void){return true;}
 bool CalibrationStore_ClearGrip(void){return true;}
 bool CalibrationStore_SaveAngle(ServoPoint p,uint16_t d){return true;}
 uint16_t CalibrationStore_GetAngle(ServoPoint p){const uint16_t values[]={180,90,0,0,270,154,37};return values[p];}
-bool CalibrationStore_ReadCamera(CameraPose *p){if(p)*p=pose;return saved;}
-bool CalibrationStore_SaveCamera(CameraPose p){pose=p;return saved=true;}
 bool Servo_InRange(ServoId id,int angle){return angle>=0&&angle<=270;}
 uint16_t Servo_Commanded(ServoId id){return 90;}
 void Servo_Hold(void){}
@@ -284,6 +281,9 @@ static void CheckPlanarArm(void)
     expect("plane_aligned");
     assert(jog>savedJog && abs((int)phase[ROBOT_X_ID]-50600)<=ARM_POINT_TOL);
     assert(fabsf(dm.positionRad*57.29577951f-103.5f)<.1f && servo==savedServo);
+    unsigned beforeOffline=stops;
+    poll(220);
+    assert(!displayedHostOnline && Operator_Holding() && stops==beforeOffline);
     savedJog=jog;
     send("{\"t\":\"actuate\",\"id\":76,\"mech\":5,\"code\":57,\"params\":{\"x\":50600,\"y\":103.5,\"z\":51000}}\n",20);
     expect("gripper_open");
@@ -325,6 +325,13 @@ static void CheckPlanarArm(void)
     assert(jog==savedJog+2 && stops==savedStops &&
            abs((int)phase[ROBOT_X_ID]-63000)<=ARM_POINT_TOL);
     assert(phase[ROBOT_Z_ID]==35085 && wheelMoves==savedWheels && trayMoves==savedTray);
+    savedJog=jog;
+    stale=true;
+    send("{\"t\":\"actuate\",\"id\":83,\"mech\":5,\"code\":56,\"params\":{\"x\":62500,\"y\":101.9,\"z\":35085}}\n",70);
+    assert(jog==savedJog+1 && !*tx);
+    send("{\"t\":\"stop\",\"id\":84,\"mech\":5}\n",2);
+    expect("stop_done");
+    stale=false;
     xJogBias=0;
 }
 
@@ -347,7 +354,7 @@ static void CheckLongJog(void)
     tap(128,9);tap(128,9);
 }
 
-static void CheckPositiveLook(void)
+static void CheckLookWithoutTeaching(void)
 {
     assert(!Calibration_Active());
     dm.state=1;
@@ -355,23 +362,25 @@ static void CheckPositiveLook(void)
     phase[ROBOT_X_ID]=63519;
     phase[ROBOT_Z_ID]=35083;
     poll(12);
-    tap(128,9);tap(64,9);
-    assert(Calibration_View()->page==CAL_CAMERA);
-    tap(64,265);
-    assert(Calibration_CameraReady() && fabsf(pose.yawDeg-89.122f)<.01f);
-    tap(128,9);tap(128,9);
-
     unsigned beforeJog=jog, beforeYaw=yawWrites;
+    unsigned beforeServo=servo, beforeLift=liftMoves;
+    send("{\"t\":\"ping\",\"id\":87}\n",1);
+    expect("\"look_confirmed\":true");
     for (int i=0;i<3;i++){
-        send(LOOK,60);expect("\"stage\":\"look\"");
-        assert(jog==beforeJog && yawWrites==beforeYaw && Operator_Holding());
+        send(LOOK,2);expect("\"stage\":\"look\"");expect("\"holding\":false");
+        assert(Operator_LookReady() && !Operator_Holding());
     }
-
-    send("{\"t\":\"stop\",\"id\":84}\n",2);
     phase[ROBOT_X_ID]-=200;
     poll(12);
-    send(LOOK,3);expect("look_pose_required");
-    assert(jog==beforeJog && yawWrites==beforeYaw);
+    send(LOOK,3);expect("look_pose_changed");
+    assert(!Operator_LookReady());
+    send("{\"t\":\"stop\",\"id\":85}\n",2);
+    assert(Operator_LookReady());
+    send(LOOK,2);expect("\"stage\":\"look\"");
+    assert(jog==beforeJog && yawWrites==beforeYaw && servo==beforeServo && liftMoves==beforeLift);
+    dm.angleValid=false;
+    send(LOOK,2);expect("yaw_feedback");
+    dm.angleValid=true;
 }
 
 #ifdef TEST_GEOMETRY
@@ -416,7 +425,7 @@ int main(void){
     buttons=0;poll(8);
     assert(!Calibration_Active()&&!jog&&!servo&&!stops);
     CheckLimits();
-    send(LOOK,1);expect("look_unset");assert(!jog&&!servo);
+    send(LOOK,1);expect("\"stage\":\"look\"");assert(!jog&&!servo);
     driveReadyMs=tick+1600;
     send("{\"t\":\"move\",\"id\":4,\"x\":1.9,\"y\":0}\n",240);
     assert(!displayedHostOnline && drivePending && !stops && !*tx);
@@ -428,31 +437,9 @@ int main(void){
     assert(!drivePending&&stops);
     send("{\"t\":\"move\",\"id\":4,\"x\":3.9,\"y\":0}\n",1);expect("duration_range");
     send("{\"t\":\"stop\",\"id\":8}\n",1);
-    motorStatus[ROBOT_X_ID]=motorStatus[ROBOT_Z_ID]=ZDT_STATUS_STALL;
-    tap(128,9);tap(64,9);assert(Calibration_View()->page==CAL_CAMERA);
-    tap(64,265);assert(saved&&pose.x==50300&&pose.z==48000);
-    tap(128,9);tap(128,9);assert(!Calibration_Active());
-    Calibration_Init();poll(11);send(LOOK,1);expect("look_turn_unconfirmed");
-    tap(128,9);tap(64,9);poll(25);tap(64,8);tap(128,9);tap(128,9);
-    assert(Calibration_CameraReady());send(LOOK,60);expect("\"stage\":\"look\"");assert(!jog&&!servo&&Operator_Holding());
-    send("{\"t\":\"stop\",\"id\":20}\n",2);expect("stop_done");assert(!Operator_Holding());
-    phase[5]=50000;phase[6]=40100;dm.positionRad=-2.8f;poll(12);
-    send(LOOK,160);expect("\"stage\":\"look\"");assert(jog>0&&!servo&&Operator_Holding());
-    assert(abs(phase[5]-pose.x)<=64&&abs(phase[6]-pose.z)<=64);
-    unsigned priorStops=stops;
-    poll(60);assert(!displayedHostOnline&&Operator_Holding()&&stops==priorStops);
-    send("{\"t\":\"stop\",\"id\":23}\n",1);expect("stop_done");assert(!Operator_Holding());
-    phase[6]=64000-70;stale=true;poll(12);unsigned before=jog;
-    send(LOOK,70);assert(jog==before+1&&!*tx);
-    send("{\"t\":\"stop\",\"id\":21}\n",1);expect("stopped");stale=false;
-    phase[6]=64800;pose.z=1400;poll(12);
-    send(LOOK,160);expect("\"stage\":\"look\"");
-    assert(abs((int)phase[6]-1400)<=ARM_POINT_TOL);
-    send("{\"t\":\"stop\",\"id\":22}\n",2);expect("stop_done");
     motorStatus[ROBOT_X_ID]|=ZDT_STATUS_STALL_PROTECTION;
     poll(12);send(LOOK,2);expect("axis_stall");
-    motorStatus[ROBOT_X_ID]=ZDT_STATUS_STALL;
-    phase[6]=15000;poll(12);send(LOOK,2);expect("look_out_of_range");
+    motorStatus[ROBOT_X_ID]=0;
     send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":58,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
     expect("invalid_request");
     send(FETCH,1);expect("arm_uncalibrated");
@@ -491,6 +478,6 @@ int main(void){
     tap(128,9);tap(128,9);
     CheckPlanarArm();
     CheckLongJog();
-    CheckPositiveLook();
-    puts("PASS link, continuous jog, measured-position correction and repeat look without motion");
+    CheckLookWithoutTeaching();
+    puts("PASS link, continuous jog, measured-position correction and current-pose look without teaching");
 }

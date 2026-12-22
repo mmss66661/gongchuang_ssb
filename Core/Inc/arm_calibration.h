@@ -8,7 +8,7 @@
 typedef enum
 {
     CAL_OFF, CAL_SELECT, CAL_EXISTING, CAL_LOW, CAL_LOW_MM, CAL_HIGH, CAL_HIGH_MM,
-    CAL_REVIEW, CAL_REFERENCE, CAL_DONE, CAL_FAULT, CAL_SERVO, CAL_GRIP_CLEAR, CAL_CAMERA,
+    CAL_REVIEW, CAL_REFERENCE, CAL_DONE, CAL_FAULT, CAL_SERVO, CAL_GRIP_CLEAR,
     CAL_CAD_REFERENCE
 } CalPage;
 
@@ -38,6 +38,5 @@ void Calibration_Poll(bool idle, bool monitorBusy);
 bool Calibration_Active(void);
 bool Calibration_Abort(void);
 const CalView *Calibration_View(void);
-bool Calibration_CameraReady(void);
 
 #endif

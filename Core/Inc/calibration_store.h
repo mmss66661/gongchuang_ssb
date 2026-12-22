@@ -12,7 +12,5 @@ bool CalibrationStore_AngleSaved(ServoPoint point);
 bool CalibrationStore_GripReady(void);
 bool CalibrationStore_ClearGrip(void);
 bool CalibrationStore_SaveAngle(ServoPoint point, uint16_t degrees);
-bool CalibrationStore_ReadCamera(CameraPose *pose);
-bool CalibrationStore_SaveCamera(CameraPose pose);
 
 #endif

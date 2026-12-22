@@ -88,10 +88,6 @@ static const ArmPoint trayPoint = {NAN, NAN, NAN};
 #define ARM_DROP_X               ARM_HOME_X
 #define ARM_DROP_YAW_DEG        (-117.6f)
 #define ARM_CARRY_Z              64000
-/* 相机在夹爪支架上。最低高度用展开后的编码器坐标表示。 */
-#define ARM_CAMERA_MIN_Z         34500
-#define ARM_CAMERA_YAW_MIN       (-236.6f)
-#define ARM_CAMERA_YAW_MAX       (-117.6f)
 typedef struct
 {
     uint16_t x, z;

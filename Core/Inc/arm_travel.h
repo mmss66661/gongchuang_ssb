@@ -64,15 +64,6 @@ static inline bool ArmPhaseTargetAllowed(uint8_t id, uint16_t phase)
            ArmPositionAllowed(id, position, ARM_LIMIT_MARGIN);
 }
 
-static inline bool CameraPoseAllowed(CameraPose pose)
-{
-    int32_t z;
-    return ArmPhaseTargetAllowed(ROBOT_X_ID, pose.x) &&
-           ArmPhasePosition(ROBOT_Z_ID, pose.z, &z) &&
-           ArmPositionAllowed(ROBOT_Z_ID, z, ARM_LIMIT_MARGIN) && z >= ARM_CAMERA_MIN_Z &&
-           isfinite(pose.yawDeg);
-}
-
 /* 首步微调，长按分段快移，终点前留一段低速行程。 */
 #define ARM_JOG_FINE_PULSES          8u
 #define ARM_JOG_APPROACH_PULSES     64u

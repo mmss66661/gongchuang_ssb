@@ -53,6 +53,7 @@ static struct
 } step;
 static uint8_t referenced;
 static uint8_t autoCadAxes;
+static ArmAxis savedLift, savedReach;
 const CalView *Calibration_View(void)
 {
     return &view;
@@ -74,12 +75,12 @@ void Calibration_Init(void)
     view = (CalView){.page = CAL_OFF};
     lift = (ArmAxis)ARM_LIFT_DEFAULT;
     reach = (ArmAxis)ARM_REACH_DEFAULT;
-    CalibrationStore_Load(&lift, &reach);
+    savedLift = lift;
+    savedReach = reach;
+    CalibrationStore_Load(&savedLift, &savedReach);
     ArmEncoder_Init();
     referenced = 0;
-    autoCadAxes = 0;
-    if (!isfinite(lift.minMm)) autoCadAxes |= 1u << lift.address;
-    if (!isfinite(reach.minMm)) autoCadAxes |= 1u << reach.address;
+    autoCadAxes = (1u << lift.address) | (1u << reach.address);
     keys.locked = true; /* 上电后必须先松开全部按键。 */
 }
 
@@ -175,8 +176,10 @@ static void SelectAxis(ArmAxis *axis)
 {
     view.axis = axis;
     view.enabled = false;
-    view.candidate = *axis;
-    if (isfinite(axis->mmPerRev) && isfinite(axis->minMm) && isfinite(axis->maxMm))
+    ArmAxis saved = axis == &lift ? savedLift : savedReach;
+    view.candidate = isfinite(saved.minMm) ? saved : *axis;
+    if (isfinite(view.candidate.mmPerRev) && isfinite(view.candidate.minMm) &&
+        isfinite(view.candidate.maxMm))
         Page(CAL_EXISTING);
     else Page(CAL_LOW);
 }
@@ -241,6 +244,8 @@ static void Confirm(void)
                 break;
             }
             *view.axis = view.candidate;
+            if (view.axis == &lift) savedLift = lift;
+            else savedReach = reach;
             ArmEncoder_SetReference(view.axis->address, calibrationOffset);
             referenced |= 1u << view.axis->address;
             autoCadAxes &= ~(1u << view.axis->address);
@@ -285,6 +290,7 @@ static void FinishCapture(int64_t counts)
             return;
         }
         *view.axis = axis;
+        autoCadAxes |= 1u << id;
         ArmEncoder_SetReference(id, offset);
         referenced |= 1u << id;
         Page(CAL_DONE);
@@ -293,6 +299,7 @@ static void FinishCapture(int64_t counts)
     else if (view.page == CAL_REFERENCE)
     {
         autoCadAxes &= ~(1u << id);
+        *view.axis = view.candidate;
         view.axis->zeroMm = ArmMotorCoordinate(view.axis->address, view.axis->minMm) -
                             (float)counts * view.axis->mmPerRev / ZDT_POSITION_COUNTS_PER_REV;
         ArmEncoder_SetReference(id, offset);
@@ -323,6 +330,7 @@ static void FinishCapture(int64_t counts)
 
 bool Calibration_CadPending(uint8_t id)
 {
+    if (id != ROBOT_X_ID && id != ROBOT_Z_ID) return false;
     if (!(autoCadAxes & (1u << id)) || ArmEncoder_HasReference(id)) return false;
     ZDT_Feedback fb = ZDT_GetFeedback(id);
     uint8_t required = ZDT_STATUS_ENABLED | ZDT_STATUS_AT_TARGET;

@@ -1,6 +1,7 @@
 #include "robot_devices.h"
 #include "arm_config.h"
 #include <stdlib.h>
+#include <string.h>
 #include "arm_encoder.h"
 #include "arm_travel.h"
 #include "kinematics.h"
@@ -16,12 +17,6 @@
 #define PLANE_YAW_SPAN_DEG  12.0f
 #define PLANE_YAW_TOL_DEG   0.45f
 #define PLANE_YAW_SPEED_DPS 8.0f
-
-static float YawSpeed(bool plane)
-{
-    if (plane) return PLANE_YAW_SPEED_DPS * DEG_TO_RAD;
-    return ARM_YAW_SPEED_DPS * DEG_TO_RAD * fabsf(ARM_YAW_RATIO);
-}
 
 typedef struct
 {
@@ -57,8 +52,18 @@ static struct
 static struct
 {
     bool valid;
+    bool waiting, returning;
+    uint8_t enabling, attempted;
+    uint32_t startedMs;
     CameraPose pose;
 } observation;
+
+static float YawSpeed(void)
+{
+    if (arm.plane) return PLANE_YAW_SPEED_DPS * DEG_TO_RAD;
+    float speed = observation.returning ? ARM_LOOK_YAW_SPEED_DPS : ARM_YAW_SPEED_DPS;
+    return speed * DEG_TO_RAD * fabsf(ARM_YAW_RATIO);
+}
 
 static bool InRange(float value, float min, float max)
 {
@@ -162,39 +167,32 @@ static const char *CheckStillOpen(CameraPose target)
     return NULL;
 }
 
+static bool AtObservation(CameraPose current)
+{
+    CameraPose prior = observation.pose;
+    return RawPhaseNear(current.x, prior.x) && RawPhaseNear(current.z, prior.z) &&
+           fabsf(remainderf(current.yawDeg - prior.yawDeg, 360.0f)) <= ARM_YAW_TOL_DEG;
+}
+
 static const char *ReadObservation(CameraPose *current)
 {
-    const char *error = ReadArmFeedback(current);
+    const char *error = ReadPlanePose(current);
     if (error) return error;
     if (!(ZDT_GetFeedback(ROBOT_X_ID).flags & ZDT_STATUS_AT_TARGET))
         return "x_not_stationary";
-    CameraPose prior = observation.pose;
-    if (observation.valid &&
-        (!RawPhaseNear(current->x, prior.x) || !RawPhaseNear(current->z, prior.z) ||
-         fabsf(current->yawDeg - prior.yawDeg) > ARM_YAW_TOL_DEG))
-        return "look_pose_changed";
-    return NULL;
-}
-
-/* 视觉端用首次拍照姿态做标定。本轮如果臂在不同位置，直接报告变化。 */
-const char *Operator_ObserveLook(void)
-{
-    CameraPose current;
-    const char *error = ReadObservation(&current);
-    if (error) return error;
-    if (!observation.valid)
-    {
-        observation.pose = current;
-        observation.valid = true;
-    }
+    if (!Operator_Calibrated()) return "arm_uncalibrated";
+    if (!observation.valid && (!ArmPhaseTargetAllowed(ROBOT_X_ID, current->x) ||
+                               !ArmPhaseTargetAllowed(ROBOT_Z_ID, current->z)))
+        return "look_out_of_range";
     return NULL;
 }
 
 bool Operator_LookReady(void)
 {
     CameraPose current;
-    return ReadObservation(&current) == NULL;
+    return !ReadObservation(&current) && (!observation.valid || AtObservation(current));
 }
+bool Operator_WaitingForLook(void) { return observation.waiting; }
 void Operator_ResetLook(void) { observation.valid = false; }
 
 static bool PlaneAligned(CameraPose current, CameraPose target)
@@ -291,9 +289,27 @@ bool Operator_Calibrated(void)
 
 bool Operator_Holding(void) { return arm.holding; }
 
+static void StartMotion(void)
+{
+    arm.plane = false;
+    arm.holding = false;
+    arm.verified = arm.settled = arm.stableFrames = 0;
+    arm.active = true;
+    arm.servoWaiting = false;
+    arm.phase = CHECK_AXIS;
+    arm.step = 0;
+}
+
 const char *Operator_Prepare(const Transfer *job)
 {
     if (job->code >= OP_PLANE_ALIGN) return PreparePlane(job);
+    if (job->look)
+    {
+        observation.waiting = true;
+        observation.enabling = observation.attempted = 0;
+        observation.startedMs = HAL_GetTick();
+        return NULL;
+    }
     bool tool = job->code == OP_MOVE;
     if (!(tool ? GeometryReady() : Operator_Calibrated())) return "arm_uncalibrated";
     if (!tool && job->slot > TRAY_THIRD - TRAY_FIRST) return "invalid_slot";
@@ -324,13 +340,7 @@ const char *Operator_Prepare(const Transfer *job)
     else if (!Solve(job->loading ? external : slot, &arm.source, current, dm.maxRad, false) ||
              !Solve(job->loading ? slot : external, &arm.dest, arm.source.yawDeg, dm.maxRad, false))
         return "target_out_of_range";
-    arm.plane = false;
-    arm.holding = false;
-    arm.verified = arm.settled = arm.stableFrames = 0;
-    arm.active = true;
-    arm.servoWaiting = false;
-    arm.phase = CHECK_AXIS;
-    arm.step = 0;
+    StartMotion();
     return NULL;
 }
 
@@ -389,7 +399,9 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
             float measured = ArmMeasuredCoordinate(axis->address, motorMm);
             if (!InRange(measured, axis->minMm - ARM_AXIS_TOL_MM, axis->maxMm + ARM_AXIS_TOL_MM))
                 return Fail(reason, "axis_out_of_range");
-            if (fabsf(measured - target) <= ARM_AXIS_TOL_MM)
+            float tolerance = observation.returning ?
+                fabsf(axis->mmPerRev) * ARM_POINT_TOL / ZDT_POSITION_COUNTS_PER_REV : ARM_AXIS_TOL_MM;
+            if (fabsf(measured - target) <= tolerance)
             {
                 arm.phase = CHECK_AXIS;
                 return HAL_OK;
@@ -443,7 +455,7 @@ const char *Operator_Service(void)
     }
     if (arm.targetSent && now - arm.lastCommandMs >= 10u)
     {
-        if (!DM_Position(arm.yawTarget, YawSpeed(arm.plane)))
+        if (!DM_Position(arm.yawTarget, YawSpeed()))
             return "yaw_send";
         arm.lastCommandMs = now;
     }
@@ -463,7 +475,7 @@ static HAL_StatusTypeDef TurnTo(float target, const char **reason)
     if (dm.state != 1) return HAL_BUSY;
     if (!arm.targetSent || arm.yawTarget != target)
     {
-        if (!DM_Position(target, YawSpeed(arm.plane)))
+        if (!DM_Position(target, YawSpeed()))
             return Fail(reason, "yaw_send");
         arm.targetSent = true;
         arm.yawTarget = target;
@@ -575,6 +587,75 @@ static HAL_StatusTypeDef MoveTool(const char **reason)
     return HAL_OK;
 }
 
+static HAL_StatusTypeDef PrepareObservation(const char **reason)
+{
+    CameraPose current;
+    const char *error = ReadObservation(&current);
+    if (observation.enabling)
+    {
+        HAL_StatusTypeDef status = ZDT_PollEnable(observation.enabling);
+        if (status == HAL_BUSY) return HAL_BUSY;
+        observation.enabling = 0;
+        if (status != HAL_OK) return Fail(reason, "axis_enable");
+        return HAL_BUSY;
+    }
+    if (error)
+    {
+        if (!strcmp(error, "axis_stall") || !strcmp(error, "axis_out_of_range") ||
+            !strcmp(error, "look_out_of_range") ||
+            HAL_GetTick() - observation.startedMs >= ARM_LOOK_READY_MS)
+            return Fail(reason, error);
+        uint8_t id = 0;
+        if (!strcmp(error, "x_disabled")) id = ROBOT_X_ID;
+        if (!strcmp(error, "z_disabled")) id = ROBOT_Z_ID;
+        if (id && !(observation.attempted & (1u << id)) &&
+            ReadArmPosition(ROBOT_X_ID, NULL) && ReadArmPosition(ROBOT_Z_ID, NULL))
+        {
+            observation.enabling = id;
+            observation.attempted |= 1u << id;
+        }
+        return HAL_BUSY;
+    }
+
+    observation.waiting = false;
+    if (!observation.valid)
+    {
+        observation.pose = current;
+        observation.valid = true;
+        return HAL_OK;
+    }
+    if (AtObservation(current)) return HAL_OK;
+
+    DmFeedback dm = DM_Read();
+    float limit = dm.maxRad * RAD_TO_DEG;
+    float target;
+    if (!ArmEncoder_Coordinate(&reach, observation.pose.x, &arm.dest.radiusMm) ||
+        !ArmEncoder_Coordinate(&lift, observation.pose.z, &arm.dest.heightMm) ||
+        !AxisPulses(&lift, ARM_CLEAR_Z_MM, NULL) ||
+        !AxisPulses(&reach, ARM_PARK_RADIUS_MM, NULL) ||
+        !AxisPulses(&reach, arm.dest.radiusMm, NULL) ||
+        !AxisPulses(&lift, arm.dest.heightMm, NULL) ||
+        !Kin_AngleBranch(observation.pose.yawDeg, current.yawDeg, -limit, limit, &target))
+        return Fail(reason, "look_out_of_range");
+    arm.dest.motorRad = target * DEG_TO_RAD;
+    observation.returning = true;
+    StartMotion();
+    return HAL_BUSY;
+}
+
+static HAL_StatusTypeDef Look(const char **reason)
+{
+    if (observation.waiting) return PrepareObservation(reason);
+    HAL_StatusTypeDef status = MoveTool(reason);
+    if (status != HAL_OK) return status;
+    CameraPose current;
+    const char *error = ReadObservation(&current);
+    if (error) return Fail(reason, error);
+    if (!AtObservation(current)) return Fail(reason, "look_not_reached");
+    observation.returning = false;
+    return HAL_OK;
+}
+
 static HAL_StatusTypeDef MoveServo(ServoPoint point, const char **reason)
 {
     ServoId id = Servo_ForPoint(point);
@@ -625,6 +706,23 @@ static HAL_StatusTypeDef MovePlane(OperatorCode code, const char **reason)
     return HAL_OK;
 }
 
+static HAL_StatusTypeDef PrepareServos(const Transfer *job, const char **reason)
+{
+    if (!arm.servoWaiting)
+    {
+        ServoPoint tray = (ServoPoint)(TRAY_FIRST + job->slot);
+        ServoPoint grip = job->loading ? GRIP_OPEN : GRIP_PARTIAL;
+        if (Servo_Move(SERVO_TRAY, CalibrationStore_GetAngle(tray)) != HAL_OK)
+            return Fail(reason, "tray_pwm");
+        if (Servo_Move(SERVO_GRIP, CalibrationStore_GetAngle(grip)) != HAL_OK)
+            return Fail(reason, "gripper_pwm");
+        arm.servoWaiting = true;
+    }
+    if (Servo_Busy(SERVO_TRAY) || Servo_Busy(SERVO_GRIP)) return HAL_BUSY;
+    arm.servoWaiting = false;
+    return HAL_OK;
+}
+
 static HAL_StatusTypeDef Align(const Transfer *job, bool source, const char **reason)
 {
     const ArmPose *pose = source ? &arm.source : &arm.dest;
@@ -634,21 +732,20 @@ static HAL_StatusTypeDef Align(const Transfer *job, bool source, const char **re
         case 0: status = AxisMove(&lift, ARM_CLEAR_Z_MM, reason); break;
         case 1: status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason); break;
         /* 装车先选空槽，卸车先选队头。仅在抬升并收臂后转一次，不带料换槽。 */
-        case 2: status = source ? MoveServo((ServoPoint)(TRAY_FIRST + job->slot), reason)
-                                : HAL_OK; break;
+        case 2: status = source ? PrepareServos(job, reason) : HAL_OK; break;
         case 3: status = TurnTo(pose->motorRad, reason); break;
         case 4: status = AxisMove(&reach, pose->radiusMm, reason); break;
-        case 5: status = MoveServo(job->loading ? GRIP_OPEN : GRIP_PARTIAL, reason); break;
         default: return Fail(reason, "align_state");
     }
     if (status != HAL_OK) return status;
-    if (++arm.step < (source ? 6u : 5u)) return HAL_BUSY;
+    if (++arm.step < 5u) return HAL_BUSY;
     arm.step = 0;
     return HAL_OK;
 }
 
 HAL_StatusTypeDef Operator_Step(const Transfer *job, OperatorStage stage, const char **reason)
 {
+    if (job->look) return Look(reason);
     if (!arm.active) return Fail(reason, "arm_not_ready");
     if (job->code >= OP_PLANE_ALIGN)
         return stage == MOVE_TOOL ? MovePlane(job->code, reason) : Fail(reason, "tool_stage");
@@ -682,6 +779,9 @@ HAL_StatusTypeDef Operator_Step(const Transfer *job, OperatorStage stage, const 
 
 HAL_StatusTypeDef Operator_Stop(void)
 {
+    if (observation.enabling) ZDT_CancelRequest();
+    observation.enabling = 0;
+    observation.returning = observation.waiting = false;
     Servo_Hold();
     if (arm.openOnly)
     {

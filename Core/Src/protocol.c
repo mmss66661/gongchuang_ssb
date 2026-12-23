@@ -202,13 +202,13 @@ static bool ReadValue(char **cursor, Value *value)
 
 enum Field
 {
-    TYPE, ID, MECH, CODE, X, Y, ANGLE, SPEED, TEXT, PARAMS, PX, PY, PZ, UNKNOWN
+    TYPE, ID, MECH, CODE, X, Y, ANGLE, SPEED, TEXT, PARAMS, ACK_LAST_ID, PX, PY, PZ, UNKNOWN
 };
 
 static enum Field FieldIndex(const char *key, bool nested)
 {
     static const char *const keys[] = {
-        "t", "id", "mech", "code", "x", "y", "angle", "speed", "text", "params", "x", "y", "z"
+        "t", "id", "mech", "code", "x", "y", "angle", "speed", "text", "params", "ack_last_id", "x", "y", "z"
     };
     for (unsigned i = nested ? PX : TYPE; i < (nested ? UNKNOWN : PX); ++i)
     {
@@ -269,6 +269,9 @@ bool Protocol_Parse(char *line, Request *req)
         case CMD_PING:
             return true;
         case CMD_STOP:
+            req->acknowledgeDeck = f[ACK_LAST_ID].present;
+            req->validDeckAck = req->hasId && req->mech == ROBOT_OPERATOR_ID && f[ACK_LAST_ID].isInteger;
+            req->lastId = f[ACK_LAST_ID].integer;
             return (!f[ID].present || req->hasId) &&
                    (!f[MECH].present || (f[MECH].isInteger &&
                     (req->mech == ROBOT_CHASSIS_ID || req->mech == ROBOT_OPERATOR_ID)));

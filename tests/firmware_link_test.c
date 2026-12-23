@@ -28,6 +28,9 @@ static unsigned rpm, servo, jog, stops;
 static unsigned liftMoves, wheelMoves, trayMoves;
 static unsigned yawWrites;
 static bool failStop, stale;
+static bool savedAxes, pairWhenIdle;
+static uint8_t disabledAxes;
+static unsigned enableCount;
 static DmFeedback dm={.online=true,.angleValid=true,.positionMode=true,.state=1,.positionRad=-3.14f,.maxRad=12.5f};
 static const char *rx="";
 static char tx[2048];
@@ -63,7 +66,14 @@ void HWT101_Reset(void){}
 void HWT101_Feed(uint8_t b,uint32_t ms){}
 void HWT101_SetMotion(bool b,uint32_t ms){}
 HWT101_Sample HWT101_Read(uint32_t ms){return (HWT101_Sample){.yawValid=true,.yawMs=ms};}
-void CalibrationStore_Load(ArmAxis *a,ArmAxis *b){}
+void CalibrationStore_Load(ArmAxis *savedLift, ArmAxis *savedReach)
+{
+    if (!savedAxes) return;
+    savedLift->minMm = 18;
+    savedLift->maxMm = 68;
+    savedReach->minMm = 121;
+    savedReach->maxMm = 153;
+}
 bool CalibrationStore_Save(const ArmAxis *a){return true;}
 bool CalibrationStore_GripReady(void){return true;}
 bool CalibrationStore_ClearGrip(void){return true;}
@@ -82,12 +92,23 @@ HAL_StatusTypeDef Servo_Move(ServoId id,uint16_t angle){
 HAL_StatusTypeDef ZDT_PollEncoder(uint8_t id,uint16_t *p){*p=phase[id];return HAL_OK;}
 bool ZDT_MonitorPoll(bool allowCadReference){
     if(tick%40==0){ArmEncoder_Poll(5);ArmEncoder_Poll(6);}
+    if (pairWhenIdle && allowCadReference && tick % 40 == 0)
+    {
+        for (uint8_t id = ROBOT_X_ID; id <= ROBOT_Z_ID; ++id)
+        {
+            if (!Calibration_CadPending(id)) continue;
+            assert(Calibration_PollCadReference(id, true) == HAL_BUSY);
+            assert(Calibration_PollCadReference(id, false) == HAL_BUSY);
+            assert(Calibration_PollCadReference(id, false) == HAL_OK);
+        }
+    }
     return false;
 }
 void ZDT_CancelRequest(void){}
 ZDT_Feedback ZDT_GetFeedback(uint8_t a)
 {
-    return (ZDT_Feedback){true,true,ZDT_STATUS_ENABLED | ZDT_STATUS_AT_TARGET | motorStatus[a],tick};
+    uint8_t enabled = disabledAxes & (1u << a) ? 0 : ZDT_STATUS_ENABLED;
+    return (ZDT_Feedback){true,true,enabled | ZDT_STATUS_AT_TARGET | motorStatus[a],tick};
 }
 static void FinishDrive(void)
 {
@@ -102,7 +123,11 @@ HAL_StatusTypeDef ZDT_PollFlags(uint8_t a,uint8_t *f)
     if (a<=4 && drivePending) *f &= ~ZDT_STATUS_AT_TARGET;
     return HAL_OK;
 }
-HAL_StatusTypeDef ZDT_PollEnable(uint8_t a){return HAL_OK;}
+HAL_StatusTypeDef ZDT_PollEnable(uint8_t id){
+    disabledAxes &= ~(1u << id);
+    ++enableCount;
+    return HAL_OK;
+}
 HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){*p=counts[a];return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t a,int32_t p,uint16_t r,uint8_t acc){
     if(a==ROBOT_Z_ID)liftMoves++;
@@ -357,34 +382,75 @@ static void CheckLongJog(void)
     tap(128,9);tap(128,9);
 }
 
+#ifndef TEST_GEOMETRY
 static void CheckLookWithoutTeaching(void)
 {
     assert(!Calibration_Active());
+    savedAxes = true;
+    Calibration_Init();
+    savedAxes = false;
+    pairWhenIdle = true;
+    disabledAxes = (1u << ROBOT_X_ID) | (1u << ROBOT_Z_ID);
+    unsigned enables = enableCount;
     dm.state=1;
     dm.positionRad=89.122f/57.29577951f;
     phase[ROBOT_X_ID]=63519;
     phase[ROBOT_Z_ID]=35083;
+    offsets[ROBOT_X_ID] = 63000;
+    offsets[ROBOT_Z_ID] = 33300;
+    counts[ROBOT_X_ID] = 519;
+    counts[ROBOT_Z_ID] = 1783;
     poll(12);
     unsigned beforeJog=jog, beforeYaw=yawWrites;
     unsigned beforeServo=servo, beforeLift=liftMoves;
     send("{\"t\":\"ping\",\"id\":87}\n",1);
-    expect("\"look_confirmed\":true");
+    expect("\"look_confirmed\":false");
+    assert(enableCount == enables);
+    send(LOOK,60);
+    expect("\"stage\":\"look\"");
+    expect("\"ok\":true");
+    assert(enableCount == enables + 2 && Operator_Calibrated());
+    pairWhenIdle = false;
     for (int i=0;i<3;i++){
         send(LOOK,2);expect("\"stage\":\"look\"");expect("\"holding\":false");
         assert(Operator_LookReady() && !Operator_Holding());
     }
-    phase[ROBOT_X_ID]-=200;
-    poll(12);
-    send(LOOK,3);expect("look_pose_changed");
-    assert(!Operator_LookReady());
-    send("{\"t\":\"stop\",\"id\":85}\n",2);
-    assert(Operator_LookReady());
-    send(LOOK,2);expect("\"stage\":\"look\"");
     assert(jog==beforeJog && yawWrites==beforeYaw && servo==beforeServo && liftMoves==beforeLift);
+    send("{\"t\":\"actuate\",\"id\":88,\"mech\":5,\"code\":55,\"params\":{\"x\":0.19,\"y\":0,\"z\":0.155}}\n",160);
+    expect("\"stage\":\"moved\"");
+    assert(!Operator_LookReady());
+    send("{\"t\":\"stop\",\"mech\":5}\n",2);
+    send(LOOK,160);
+    expect("\"stage\":\"look\"");
+    expect("\"ok\":true");
+    assert(Operator_LookReady() && Operator_Holding());
+    assert(abs((int)phase[ROBOT_X_ID] - 63519) <= ARM_POINT_TOL);
+    assert(abs((int)phase[ROBOT_Z_ID] - 35083) <= ARM_POINT_TOL);
+    assert(fabsf(dm.positionRad * 57.29577951f - 89.122f) <= ARM_YAW_TOL_DEG);
+    assert(servo == beforeServo && liftMoves > beforeLift);
+    send("{\"t\":\"stop\",\"mech\":5}\n",2);
+    dm.positionRad -= 6.283185307f;
+    poll(12);
+    unsigned parkedYaw = yawWrites;
+    send(LOOK,2);expect("\"ok\":true");
+    assert(parkedYaw == yawWrites);
+    dm.positionRad += 0.2f;
+    send(LOOK,2);
+    assert(!*tx);
+    send("{\"t\":\"stop\",\"id\":92,\"mech\":5}\n",2);
+    expect("\"reason\":\"stopped\"");
+    assert(!Operator_LookReady() && !Operator_WaitingForLook());
+    send(LOOK,160);expect("\"ok\":true");
+    assert(Operator_LookReady());
+    send("{\"t\":\"stop\",\"id\":85}\n",2);
+    tap(128,9);tap(1,9);
+    assert(Calibration_View()->candidate.minMm == 18);
+    tap(128,9);tap(128,9);
     dm.angleValid=false;
-    send(LOOK,2);expect("yaw_feedback");
+    send(LOOK,260);expect("yaw_feedback");
     dm.angleValid=true;
 }
+#endif
 
 #ifdef TEST_GEOMETRY
 static void CheckRingRoundTrip(void)
@@ -456,8 +522,35 @@ static void CheckAutoCadTransfer(void)
     assert(liftMoves == before);
     send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
     expect("\"stage\":\"loaded\"");
+    send("{\"t\":\"stop\",\"mech\":5}\n",2);
+    expect("deck_reconcile");
+    send("{\"t\":\"stop\",\"id\":116}\n",2);
+    send("{\"t\":\"ping\",\"id\":117}\n",1);
+    expect("\"reconcile\":true");
+    expect("\"count\":1");
+    send("{\"t\":\"stop\",\"id\":118,\"mech\":5,\"ack_last_id\":109}\n",2);
+    expect("deck_ack_mismatch");
+    driveReadyMs = tick + 1000;
+    send("{\"t\":\"move\",\"id\":125,\"x\":0.05,\"y\":0}\n",17);
+    assert(drivePending);
+    send("{\"t\":\"stop\",\"id\":126,\"ack_last_id\":\"bad\"}\n",2);
+    assert(!drivePending);
+    expect("\"reason\":\"stopped\"");
+    expect("deck_ack_mismatch");
+    send("{\"t\":\"actuate\",\"id\":119,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
+    expect("deck_reconcile");
+    send("{\"t\":\"stop\",\"id\":120,\"mech\":5,\"ack_last_id\":111}\n",2);
+    expect("\"ok\":true");
     send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
     expect("\"stage\":\"placed\"");
+    unsigned afterPlace = servo;
+    send("{\"t\":\"ping\",\"id\":121}\n",1);
+    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
+    expect("deck_reconcile");
+    assert(servo == afterPlace);
+    send("{\"t\":\"ping\",\"id\":122}\n",1);
+    expect("\"count\":0");
+    expect("\"last_id\":112");
 }
 #endif
 
@@ -473,10 +566,11 @@ int main(void){
     buttons=0;poll(8);
     assert(!Calibration_Active()&&!jog&&!servo&&!stops);
     CheckLimits();
-    send(LOOK,1);expect("\"stage\":\"look\"");assert(!jog&&!servo);
+    send(LOOK,260);expect("arm_uncalibrated");assert(!jog&&!servo);
+    unsigned stopped = stops;
     driveReadyMs=tick+1600;
     send("{\"t\":\"move\",\"id\":4,\"x\":1.9,\"y\":0}\n",240);
-    assert(!displayedHostOnline && drivePending && !stops && !*tx);
+    assert(!displayedHostOnline && drivePending && stops==stopped && !*tx);
     poll(140);
     expect("move_done");expect("\"ok\":true");assert(rpm==74&&queued[1]==25465);
     driveReadyMs=tick+9000;
@@ -509,8 +603,16 @@ int main(void){
     assert(abs((int)counts[6]-13926)<20);
     unsigned beforeTransferServo=servo;
     failStop=true;send(FETCH,190);expect("\"stage\":\"retract\"");expect("\"committed\":true");expect("\"count\":1");
+    expect("\"kind\":\"mcu_error\",\"ok\":false,\"data\":{\"reason\":\"deck_reconcile\"");
     assert(servo>beforeTransferServo);
     failStop=false;send("{\"t\":\"ping\",\"id\":40}\n",1);expect("\"last_id\":12");expect("\"count\":1");
+    expect("\"reconcile\":true");
+    send("{\"t\":\"stop\",\"mech\":5}\n",2);
+    unsigned afterRelease = servo;
+    send(FETCH,5);expect("deck_reconcile");
+    assert(servo == afterRelease);
+    send("{\"t\":\"stop\",\"id\":97,\"mech\":5,\"ack_last_id\":12}\n",2);
+    expect("\"ok\":true");
     send(MOVE,130);expect("\"stage\":\"moved\"");
     tap(128,8);assert(!Operator_Holding()&&!Calibration_Active());
     counts[6]=0; /* 仅 0x36 归零，0x31 仍在原位置。 */
@@ -526,8 +628,8 @@ int main(void){
     tap(128,9);tap(128,9);
     CheckPlanarArm();
     CheckLongJog();
-    CheckLookWithoutTeaching();
 #ifndef TEST_GEOMETRY
+    CheckLookWithoutTeaching();
     CheckAutoCadTransfer();
 #endif
     puts("PASS link, continuous jog, measured-position correction and current-pose look without teaching");

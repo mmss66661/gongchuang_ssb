@@ -59,6 +59,16 @@ assert(transport.zPhase + 65536 >= z.softPhase[0] && transport.zPhase + 65536 <=
 assert(transport.emptyTrayRigidGapMm > 0);
 assert(transport.cableVerticalGapMm < 0 && transport.occupiedSlotVerticalGapMm < 0);
 eq(ring.missingSoftTravelMm, 51.754);
+const {rings, raw, transferBaseMm} = calibration.mission;
+eq(transferBaseMm[1], 150);
+assert.equal(rings.singleStopPossible, false);
+assert(rings.sideMaxFrontMm < rings.centerMinFrontMm);
+eq(rings.sideRadiusMm, Math.hypot(340, 150));
+eq(rings.planeHeightErrorMm - rings.stackHeightErrorMm, 60);
+assert.deepEqual(raw.radiusMm, [200, 400]);
+eq(raw.heightErrorMm[2], 2.307);
+const angle = raw.absAngleFromNearestDeg[1] * K.rad;
+eq(Math.hypot(300 - 100 * Math.cos(angle), 100 * Math.sin(angle)), x.softRadiusMm[1]);
 const mount=K.plan('mount');
 for(const [t,us,ang] of [[0,2500,0],[mount.steps[0].end,1640,-120],[mount.total,774,-240]]){
     const a=K.sample(mount,t);eq(a.s.us,us);eq(a.p.tray,ang);

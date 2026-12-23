@@ -54,6 +54,38 @@ function axis(from, to, margin, perRev, counts, pulses, anchorPhase, anchorMm) {
     };
 }
 
+function missionReach(softRadius, minBase, maxBase, ringHeight) {
+    const [minRadius, maxRadius] = softRadius;
+    const ringSpacing = Math.abs(field.ring('rough', 1)[0] - field.ring('rough', 2)[0]);
+    const ringPark = 340;
+    const rawPark = 300;
+    const discRadius = field.dims.pcd / 2;
+    const angleAt = radius => {
+        const cosine = (rawPark ** 2 + discRadius ** 2 - radius ** 2) / (2 * rawPark * discRadius);
+        return Math.acos(Math.max(-1, Math.min(1, cosine))) / K.rad;
+    };
+    const near = Math.abs(rawPark - discRadius);
+    const far = rawPark + discRadius;
+    const angleRange = maxRadius < near || minRadius > far ? null : [angleAt(minRadius), angleAt(maxRadius)];
+    const ringSideRadius = Math.hypot(ringPark, ringSpacing);
+    const sideMaxFront = maxRadius >= ringSpacing ? Math.sqrt(maxRadius ** 2 - ringSpacing ** 2) : null;
+    const heightError = base => Math.max(minBase - base, base - maxBase, 0);
+    return {
+        transferBaseMm: [minBase, maxBase],
+        raw: {
+            parkMm: rawPark, radiusMm: [near, far], absAngleFromNearestDeg: angleRange,
+            heightErrorMm: [80, 90, 100].map(heightError)
+        },
+        rings: {
+            parkMm: ringPark, spacingMm: ringSpacing, sideRadiusMm: ringSideRadius,
+            sideMaxFrontMm: sideMaxFront, centerMinFrontMm: minRadius,
+            singleStopPossible: maxRadius ** 2 - minRadius ** 2 >= ringSpacing ** 2,
+            planeHeightErrorMm: heightError(ringHeight),
+            stackHeightErrorMm: heightError(ringHeight + field.dims.height)
+        }
+    };
+}
+
 function calculate() {
     const arm = header('arm_config.h');
     const geo = header('mechanism_geometry.h');
@@ -83,8 +115,8 @@ function calculate() {
     const z = axis(arm('ARM_Z_BOTTOM_PHASE'), counts + arm('ARM_Z_TOP_PHASE'), margin,
         geo('GEO_Z_PITCH_MM') * geo('GEO_Z_TEETH'), counts, pulses, arm('ARM_HOME_Z'), floor + grip);
     // 软限位附近的整毫米候选点，只用于评估垂直净空。
-    const parkRadius = 181;
-    const clearGripHeight = 180;
+    const parkRadius = arm('ARM_PARK_RADIUS_MM');
+    const clearGripHeight = arm('ARM_CLEAR_Z_MM');
     const jawAngle = K.jaw(arm('ARM_GRIP_CLOSE_US')) * K.rad;
     const pivotToJaw = geo('GEO_JAW_OUT_MM') * Math.sin(jawAngle) + geo('GEO_JAW_UP_MM') * Math.cos(jawAngle);
     const liftOffset = clearGripHeight - pivotToJaw - window.assembly.origins.fingerL[1];
@@ -104,10 +136,13 @@ function calculate() {
     const movingBottom = Math.min(cargoBottom, ...Array.from(moving, node => body[node].min));
     const ringHeight = field.ring('rough', 1)[2];
     const ringStroke = floor - ringHeight;
+    const softRadius = x.data.softMm.map(projectionMm => Math.hypot(projectionMm, side));
+    const softBase = z.data.softMm.map(height => height - grip);
 
     return {
-        x: { ...x.data, softRadiusMm: x.data.softMm.map(s => Math.hypot(s, side)) },
-        z: { ...z.data, softObjectBottomMm: z.data.softMm.map(h => h - grip) },
+        x: { ...x.data, softRadiusMm: softRadius },
+        z: { ...z.data, softObjectBottomMm: softBase },
+        mission: missionReach(softRadius, softBase[0], Math.min(softBase[1], cargoBottom), ringHeight),
         tray: {
             frontMm: front, leftMm: left, floorMm: floor, gripMm: floor + grip, radiusMm: radius,
             headingDeg: heading / K.rad, feedbackDeg: frontFeedback + ratio * heading / K.rad,

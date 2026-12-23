@@ -81,6 +81,19 @@ bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position)
            llabs(counts + sample->offset - position) <= ARM_POINT_TOL;
 }
 
+bool ArmEncoder_Coordinate(const ArmAxis *axis, uint16_t phase, float *mm)
+{
+    if (!axis || !mm) return false;
+    const EncoderSample *sample = SampleFor(axis->address);
+    int32_t position;
+    if (!sample || !sample->referenced || !ArmPhasePosition(axis->address, phase, &position) ||
+        !ArmPositionAllowed(axis->address, position, ARM_LIMIT_MARGIN)) return false;
+    KinScale scale = {axis->mmPerRev, axis->zeroMm};
+    float motorMm = Kin_AxisMm(scale, position - sample->offset, ZDT_POSITION_COUNTS_PER_REV);
+    *mm = ArmMeasuredCoordinate(axis->address, motorMm);
+    return *mm >= axis->minMm && *mm <= axis->maxMm;
+}
+
 /* 0x36 的零点由驱动器决定。跨零后也用标定配对关系核查目标及脉冲取整。 */
 bool ArmEncoder_Pulses(uint8_t id, float counts, int32_t *pulses)
 {

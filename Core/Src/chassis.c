@@ -326,11 +326,10 @@ static const char *Plan(float forwardMm, float leftMm, float angleDeg)
         if (drive.pulses[i] > longest) longest = drive.pulses[i];
     }
     if (!longest) return "below_resolution";
-    /* 短程沿用原车 30 rpm。长程给预装载、加减速和反馈留出约 1.3 秒。 */
     const float deadlineSec = ROBOT_DRIVE_TIMEOUT_MS / 1000.0f;
     if (!drive.turning)
     {
-        float required = longest * 60.0f / ((deadlineSec - 1.3f) * ZDT_PULSES_PER_REVOLUTION);
+        float required = longest * 60.0f / (ROBOT_TRANSLATE_CRUISE_SEC * ZDT_PULSES_PER_REVOLUTION);
         if (required > rpm) rpm = ceilf(required);
         if (rpm > ROBOT_TRANSLATE_MAX_RPM) rpm = ROBOT_TRANSLATE_MAX_RPM;
     }

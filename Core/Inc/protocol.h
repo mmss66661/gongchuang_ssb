@@ -22,6 +22,8 @@ typedef struct
     Command type;
     uint32_t id;
     bool hasId;
+    bool acknowledgeDeck, validDeckAck;
+    uint32_t lastId;
     uint32_t mech;             /* stop 省略 mech 时为 0，表示全车 */
     OperatorCode code;
     float x, y, z;             /* 51~55 用米，56~57 用 X 单圈、达妙角度、Z 锁定单圈 */

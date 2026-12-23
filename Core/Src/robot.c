@@ -40,6 +40,7 @@ static struct
     uint16_t picked, placed;
     uint32_t lastId;
     unsigned lastSlot;
+    bool hasLast, reconcile;
 } deck;
 
 static const char *Stage(void)
@@ -48,7 +49,8 @@ static const char *Stage(void)
         "align_source", "lower_source", "grip", "lift_source",
         "align_dest", "lower_dest", "release", "retract", "move"
     };
-    return active.type == CMD_ACTUATE ? names[active.stage] : "drive";
+    if (active.type != CMD_ACTUATE) return "drive";
+    return active.transfer.look ? "look" : names[active.stage];
 }
 
 static void Send(const char *kind, const uint32_t *id, bool ok, const char *data)
@@ -79,6 +81,18 @@ static void Fail(Command type, uint32_t id, const char *stage, const char *reaso
     Send(Protocol_Event(type), &id, false, data);
 }
 
+static void ReconcileDeck(void)
+{
+    if (deck.reconcile) return;
+    deck.reconcile = true;
+    char data[144];
+    snprintf(data, sizeof(data),
+             "\"reason\":\"deck_reconcile\",\"last_id\":%lu,\"slot\":%u,"
+             "\"count\":%u,\"head\":%u,\"committed\":true",
+             (unsigned long)deck.lastId, deck.lastSlot, (unsigned)deck.count, (unsigned)deck.head);
+    Send("mcu_error", NULL, false, data);
+}
+
 static bool Stop(uint32_t mech, const char *reason)
 {
     if (Calibration_Active())
@@ -92,6 +106,7 @@ static bool Stop(uint32_t mech, const char *reason)
 
     if (active.type != CMD_UNKNOWN && (active.type == CMD_ACTUATE ? arm : drive))
     {
+        if (active.type == CMD_ACTUATE && active.committed) ReconcileDeck();
         Fail(active.type, active.id, Stage(), ok ? reason : "stop_failed");
         active.type = CMD_UNKNOWN;
     }
@@ -117,11 +132,13 @@ static void LinkFault(const char *reason)
 
 static const char *PrepareTransfer(const Request *request)
 {
-    active.committed = false;
     if (request->code >= OP_MOVE)
     {
         active.stage = MOVE_TOOL;
-        active.transfer = (Transfer){.code=request->code, .x=request->x, .y=request->y, .baseZ=request->z};
+        active.transfer = (Transfer){
+            .code=request->code, .x=request->x, .y=request->y, .baseZ=request->z,
+            .look=request->code == OP_MOVE && request->x == 0 && request->y == 0 && request->z == 0.25f
+        };
         return Operator_Prepare(&active.transfer);
     }
     bool load = request->code == OP_FETCH || request->code == OP_RETRIEVE;
@@ -148,7 +165,7 @@ static void Dispatch(const Request *request)
     {
         case CMD_PING:
         {
-            char data[260];
+            char data[288];
             uint16_t x, z;
             int32_t yaw = INT32_MIN;
             char plane[80] = "null";
@@ -158,20 +175,36 @@ static void Dispatch(const Request *request)
                          (unsigned)x, (unsigned)z, (long)yaw);
             snprintf(data, sizeof(data), "\"count\":%u,\"head\":%u,\"last_id\":%lu,\"last_slot\":%u,"
                      "\"arm_calibrated\":%s,\"look_confirmed\":%s,\"holding\":%s,"
-                     "\"plane\":%s,\"plane_error\":\"%s\"",
+                     "\"plane\":%s,\"plane_error\":\"%s\",\"reconcile\":%s",
                      (unsigned)deck.count, (unsigned)deck.head,
                      (unsigned long)deck.lastId, deck.lastSlot,
                      Operator_Calibrated() ? "true" : "false",
                      active.type == CMD_UNKNOWN && !Calibration_Active() && Operator_LookReady() ?
                          "true" : "false",
-                     Operator_Holding() ? "true" : "false", plane, planeError ? planeError : "");
+                     Operator_Holding() ? "true" : "false", plane, planeError ? planeError : "",
+                     deck.reconcile ? "true" : "false");
             Send(kind, &request->id, true, data);
             return;
         }
         case CMD_STOP:
         {
+            bool idle = active.type == CMD_UNKNOWN;
+            bool canConfirm = request->validDeckAck && idle && deck.reconcile && request->lastId == deck.lastId;
+            if (idle && active.committed && request->mech == ROBOT_OPERATOR_ID && !request->hasId)
+                ReconcileDeck();
             bool ok = Stop(request->mech, "stopped");
             if (!request->mech) Operator_ResetLook();
+            if (idle && (!request->mech || request->mech == ROBOT_OPERATOR_ID))
+                active.committed = false;
+            if (ok && request->acknowledgeDeck)
+            {
+                if (!canConfirm)
+                {
+                    if (request->hasId) Fail(request->type, request->id, "stop", "deck_ack_mismatch");
+                    return;
+                }
+                deck.reconcile = false;
+            }
             if (request->hasId)
             {
                 Send(kind, &request->id, ok, ok ? "" : "\"reason\":\"stop_failed\"");
@@ -212,18 +245,17 @@ static void Dispatch(const Request *request)
         Fail(request->type, request->id, "dispatch", "busy");
         return;
     }
-
-    /* 上位机保留这组坐标作为拍照请求。直接读取在位反馈，不进入运动状态机。 */
-    if (request->type == CMD_ACTUATE && request->code == OP_MOVE &&
-        request->x == 0 && request->y == 0 && request->z == 0.25f)
+    if (request->type == CMD_ACTUATE && request->code < OP_MOVE)
     {
-        const char *error = Operator_ObserveLook();
-        if (error) Fail(request->type, request->id, "look", error);
-        else Send(kind, &request->id, true, Operator_Holding() ?
-                  "\"stage\":\"look\",\"holding\":true" : "\"stage\":\"look\",\"holding\":false");
-        return;
+        if (deck.hasLast && request->id == deck.lastId) ReconcileDeck();
+        if (deck.reconcile)
+        {
+            Fail(request->type, request->id, "prepare", "deck_reconcile");
+            return;
+        }
     }
 
+    active.committed = false;
     const char *reason;
     switch (request->type)
     {
@@ -288,7 +320,7 @@ static void PollTransfer(void)
 
     if (active.stage == MOVE_TOOL)
     {
-        const char *stage = "moved";
+        const char *stage = active.transfer.look ? "look" : "moved";
         if (active.transfer.code == OP_PLANE_ALIGN) stage = "plane_aligned";
         if (active.transfer.code == OP_PLANE_OPEN) stage = "gripper_open";
         char data[56];
@@ -313,6 +345,7 @@ static void PollTransfer(void)
             ++deck.placed;
         }
         active.committed = true;
+        deck.hasLast = true;
         deck.lastId = active.id;
         deck.lastSlot = active.transfer.slot;
         Display_SetCounts(deck.picked, deck.placed);
@@ -416,7 +449,8 @@ void Robot_Poll(void)
         Calibration_Poll(false, true);
         return;
     }
-    bool monitorBusy = ZDT_MonitorPoll(!HostControlsMotion() && !Calibration_Active());
+    bool monitorBusy = ZDT_MonitorPoll((!HostControlsMotion() || Operator_WaitingForLook()) &&
+                                      !Calibration_Active());
     Calibration_Poll(!HostControlsMotion(), monitorBusy);
     if (!Calibration_Active()) PollAction(monitorBusy);
     Servo_Poll();

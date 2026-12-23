@@ -36,6 +36,8 @@ extern ArmAxis lift, reach;
 #define ARM_YAW_RATIO        1.0f
 #define ARM_YAW_ZERO_DEG     (90.0f + 90.0f * ARM_YAW_RATIO)
 #define ARM_YAW_SPEED_DPS    30.0f
+#define ARM_LOOK_YAW_SPEED_DPS 75.0f
+#define ARM_LOOK_READY_MS    1200u
 #define ARM_YAW_TOL_DEG       1.0f
 
 /* Fusion 联调姿态。实际运动目标仍须通过 X/Z 编码器软限位和达妙 PMAX。 */

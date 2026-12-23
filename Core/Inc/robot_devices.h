@@ -16,6 +16,7 @@ typedef struct
     float x, y, baseZ; /* 51~55 用米；56~57 为 X 单圈、达妙角度、Z 锁定单圈。 */
     uint8_t slot;      /* 0..2 */
     bool loading;      /* true: 外部 -> 甲板，false: 甲板 -> 外部 */
+    bool look;
 } Transfer;
 
 /* 检查内外两个目标及中间姿态，全部校验通过后才允许进入执行阶段。 */
@@ -23,7 +24,7 @@ const char *Operator_Prepare(const Transfer *job);
 bool Operator_Calibrated(void);
 const char *Operator_Service(void);
 bool Operator_Holding(void);
-const char *Operator_ObserveLook(void);
+bool Operator_WaitingForLook(void);
 bool Operator_LookReady(void);
 void Operator_ResetLook(void);
 const char *Operator_PlaneFeedback(uint16_t *x, uint16_t *z, int32_t *yawMilliDeg);

@@ -11,7 +11,7 @@ _Static_assert(TRAY_US(ARM_TRAY_FIRST_DEG) == 2500u &&
  * current 仅为正在发送的角度，三线舵机没有实际位置反馈。 */
 typedef struct
 {
-    bool started, busy;
+    bool started, busy, initialWait;
     uint16_t current, target;
     uint32_t lastStep, startMs;
 } ServoState;
@@ -56,6 +56,8 @@ HAL_StatusTypeDef Servo_Move(ServoId id, uint16_t degrees)
     uint16_t pulse = Servo_PulseUs(id, degrees);
     if (!pulse) return HAL_ERROR;
     ServoState *s = &servos[id];
+    if (s->started && s->target == degrees && (s->busy || !s->initialWait))
+        return HAL_OK;
     if (!s->started)
     {
         __HAL_TIM_SET_COMPARE(&htim4, channels[id], pulse);
@@ -65,6 +67,7 @@ HAL_StatusTypeDef Servo_Move(ServoId id, uint16_t degrees)
             return HAL_ERROR;
         }
         s->started = true;
+        s->initialWait = true;
         s->current = degrees;
         s->lastStep = HAL_GetTick();
     }
@@ -93,8 +96,12 @@ void Servo_Poll(void)
             s->lastStep = now;
         }
         uint32_t wait = i == SERVO_GRIP ? ARM_GRIP_WAIT_MS : ARM_TRAY_WAIT_MS;
-        if (s->current == s->target && now - s->startMs >= wait && now - s->lastStep >= 150u)
+        if (s->current == s->target && (!s->initialWait || now - s->startMs >= wait) &&
+            now - s->lastStep >= 150u)
+        {
             s->busy = false;
+            s->initialWait = false;
+        }
     }
 }
 
@@ -108,6 +115,7 @@ void Servo_Hold(void)
     /* 取消后续插值，不断开保持力，不自动张爪。 */
     for (unsigned i = 0; i < SERVO_COUNT; ++i)
     {
+        if (servos[i].busy) servos[i].initialWait = true;
         servos[i].target = servos[i].current;
         servos[i].busy = false;
     }

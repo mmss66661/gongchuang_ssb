@@ -13,6 +13,7 @@
 #define ROBOT_DRIVE_MAX_RPM       60.0f
 /* 保持转向和普通速度接口的限制。长距离平移单独按上位机时间预算规划。 */
 #define ROBOT_TRANSLATE_MAX_RPM   74.0f
+#define ROBOT_TRANSLATE_CRUISE_SEC 2.0f
 #define ROBOT_IMU_SIGN            1.0f   /* 从上向下看，逆时针转动读数应增加 */
 #define ROBOT_IMU_STALE_MS        350u
 /* 静置时从连续航向帧测量零偏。运动及停车后的振动阶段暂停学习。 */

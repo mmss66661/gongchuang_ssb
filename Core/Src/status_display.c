@@ -260,7 +260,7 @@ static void CalibrationScreen(const CalView *cal)
         case CAL_REVIEW:
         case CAL_DONE:
         {
-            const ArmAxis *axis = cal->page == CAL_REVIEW ? &cal->candidate : cal->axis;
+            const ArmAxis *axis = cal->page == CAL_DONE ? cal->axis : &cal->candidate;
             Measurement(2, "下限", axis->minMm);
             Measurement(3, "上限", axis->maxMm);
             Measurement(4, "每圈行程", axis->mmPerRev);
@@ -283,7 +283,7 @@ static void CalibrationScreen(const CalView *cal)
         case CAL_REFERENCE:
         case CAL_CAD_REFERENCE:
             if (cal->page == CAL_CAD_REFERENCE) Text(2, 6, "首槽交接 CAD基准", WHITE);
-            else if (cal->page == CAL_REFERENCE) Measurement(2, "对齐下限", cal->axis->minMm);
+            else if (cal->page == CAL_REFERENCE) Measurement(2, "对齐下限", cal->candidate.minMm);
             else if (cal->page == CAL_LOW) Text(2, 6, z ? "点动至安全低位" : "点动至安全内端", WHITE);
             else Text(2, 6, z ? "点动至安全高位" : "点动至安全外端", WHITE);
             EncoderRow(3);

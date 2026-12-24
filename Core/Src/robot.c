@@ -360,6 +360,7 @@ static void PollTransfer(void)
              (unsigned)active.transfer.slot, active.transfer.loading ? "loaded" : "placed",
              (unsigned)deck.count, (unsigned)deck.head);
     Send(Protocol_Event(active.type), &active.id, true, data);
+    active.committed = false;
     active.type = CMD_UNKNOWN;
 }
 
@@ -420,8 +421,9 @@ void Robot_Poll(void)
     }
     if (RobotUart_LostData(HOST_PORT))
     {
+        /* 单字节串口噪声仅丢弃当前残帧，不因一次毛刺发致命错误终止全场。 */
         discardLine = true;
-        LinkFault("host_uart");
+        lineLength = 0;
     }
     if (RobotUart_LostData(IMU_PORT))
     {

@@ -381,7 +381,7 @@ static HAL_StatusTypeDef CheckHeading(HWT101_Sample imu, uint32_t now, const cha
     if (now - drive.settledMs < 50u || imu.yawMs == drive.lastYawMs) return HAL_BUSY;
     float error = drive.targetDeg - imu.headingDeg;
     if (fabsf(error) <= ROBOT_TURN_TOL_DEG) return HAL_OK;
-    if (drive.corrections >= 2 || fabsf(error) >= drive.previousError)
+    if (drive.corrections >= 3 || fabsf(error) > drive.previousError + 0.5f)
     {
         *reason = "yaw_not_converging";
         return HAL_ERROR;

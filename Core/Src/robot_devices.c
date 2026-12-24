@@ -183,9 +183,6 @@ static const char *ReadObservation(CameraPose *current)
     if (!(ZDT_GetFeedback(ROBOT_X_ID).flags & ZDT_STATUS_AT_TARGET))
         return "x_not_stationary";
     if (!Operator_Calibrated()) return "arm_uncalibrated";
-    if (!observation.valid && (!ArmPhaseTargetAllowed(ROBOT_X_ID, current->x) ||
-                               !ArmPhaseTargetAllowed(ROBOT_Z_ID, current->z)))
-        return "look_out_of_range";
     return NULL;
 }
 
@@ -642,17 +639,22 @@ static HAL_StatusTypeDef PrepareObservation(const char **reason)
     observation.waiting = false;
     if (!observation.valid)
     {
-        observation.pose = current;
+        /* 始终使用实测固定的拍照位（X=44626 第一段、Z=58475 第一段、达妙=+90°）。 */
+        observation.pose = (CameraPose){
+            .x = ARM_LOOK_X_PHASE,
+            .z = ARM_LOOK_Z_PHASE,
+            .yawDeg = ARM_LOOK_YAW_DEG
+        };
         observation.valid = true;
-        return HAL_OK;
     }
     if (AtObservation(current)) return HAL_OK;
 
     DmFeedback dm = DM_Read();
     float limit = dm.maxRad * RAD_TO_DEG;
     float target;
-    if (!ArmEncoder_Coordinate(&reach, observation.pose.x, &arm.dest.radiusMm) ||
-        !ArmEncoder_Coordinate(&lift, observation.pose.z, &arm.dest.heightMm) ||
+    /* 直接按展开绝对坐标换算拍照位目标，避免超过一圈后单圈值混叠。 */
+    if (!ArmEncoder_CoordinateAt(&reach, ARM_LOOK_X_POS, &arm.dest.radiusMm) ||
+        !ArmEncoder_CoordinateAt(&lift, ARM_LOOK_Z_POS, &arm.dest.heightMm) ||
         !AxisPulses(&lift, ARM_CLEAR_Z_MM, NULL) ||
         !AxisPulses(&reach, ARM_PARK_RADIUS_MM, NULL) ||
         !AxisPulses(&reach, arm.dest.radiusMm, NULL) ||

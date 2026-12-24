@@ -17,6 +17,7 @@ bool ArmEncoder_HasReference(uint8_t id);
 bool ArmEncoder_UnwrappedPosition(uint8_t id, int64_t counts, int32_t *position);
 bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position);
 bool ArmEncoder_Coordinate(const ArmAxis *axis, uint16_t phase, float *mm);
+bool ArmEncoder_CoordinateAt(const ArmAxis *axis, int32_t position, float *mm);
 bool ArmEncoder_Pulses(uint8_t id, float counts, int32_t *pulses);
 
 #endif

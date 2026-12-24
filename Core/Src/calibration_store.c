@@ -75,6 +75,8 @@ static void Restore(const uint32_t *record, ArmAxis *axis)
     }
 }
 
+static void CacheAxisRecord(const uint32_t *record);
+
 void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
 {
     uint32_t record[RECORD_WORDS];
@@ -89,6 +91,7 @@ void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
         if (i == RECORD_WORDS) break;
         if (record[COMMIT] == RECORD_VALID && record[CHECKSUM] == Checksum(record))
         {
+            CacheAxisRecord(record);
             Restore(record, z);
             Restore(record, x);
             uint32_t index = record[TAG] & 0xffu;
@@ -102,7 +105,51 @@ void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
     }
 }
 
-static bool Append(uint32_t record[RECORD_WORDS])
+static bool savedAxisValid[2];
+static uint32_t savedAxisRecords[2][RECORD_WORDS];
+
+static void CacheAxisRecord(const uint32_t *record)
+{
+    if ((record[TAG] & 0xffffff00u) == PROJECTED_X_TAG || record[TAG] == (RECORD_TAG | ROBOT_X_ID))
+    {
+        memcpy(savedAxisRecords[0], record, sizeof(savedAxisRecords[0]));
+        savedAxisValid[0] = true;
+    }
+    else if (record[TAG] == (RECORD_TAG | 0x80u | ROBOT_Z_ID))
+    {
+        memcpy(savedAxisRecords[1], record, sizeof(savedAxisRecords[1]));
+        savedAxisValid[1] = true;
+    }
+}
+
+static bool EraseStore(void)
+{
+    if (HAL_FLASH_Unlock() != HAL_OK) return false;
+    FLASH_EraseInitTypeDef erase = {0};
+    uint32_t error = 0;
+#if defined(STM32F103xE)
+    __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_PGERR | FLASH_FLAG_WRPERR);
+    erase.TypeErase = FLASH_TYPEERASE_PAGES;
+    erase.PageAddress = (uint32_t)(uintptr_t)_calib_start;
+    erase.NbPages = (uint32_t)(((uintptr_t)_calib_end - (uintptr_t)_calib_start) / FLASH_PAGE_SIZE);
+#else
+    __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR |
+                           FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+    erase.TypeErase = FLASH_TYPEERASE_SECTORS;
+    erase.VoltageRange = FLASH_VOLTAGE_RANGE_3;
+    erase.Sector = FLASH_SECTOR_11;
+    erase.NbSectors = 1;
+#endif
+    bool ok = HAL_FLASHEx_Erase(&erase, &error) == HAL_OK;
+    HAL_FLASH_Lock();
+#if !defined(STM32F103xE)
+    FLASH_FlushCaches();
+#endif
+    if (ok) nextAddress = (uintptr_t)_calib_start;
+    return ok;
+}
+
+static bool AppendRaw(uint32_t record[RECORD_WORDS])
 {
     const size_t bytes = RECORD_WORDS * sizeof(uint32_t);
     if (nextAddress < (uintptr_t)_calib_start || nextAddress + bytes > (uintptr_t)_calib_end)
@@ -130,6 +177,33 @@ static bool Append(uint32_t record[RECORD_WORDS])
     /* 首字写失败且仍为空时复用这一位置，避免重启扫描遇到空洞提前结束。 */
     if (*(const volatile uint32_t *)nextAddress != UINT32_MAX) nextAddress += bytes;
     return saved;
+}
+
+static bool Append(uint32_t record[RECORD_WORDS])
+{
+    const size_t bytes = RECORD_WORDS * sizeof(uint32_t);
+    if (nextAddress >= (uintptr_t)_calib_start && nextAddress + bytes > (uintptr_t)_calib_end)
+    {
+        if (!EraseStore()) return false;
+        for (unsigned a = 0; a < 2; ++a)
+        {
+            if (savedAxisValid[a] && !AppendRaw(savedAxisRecords[a])) return false;
+        }
+        if (!gripDefaults)
+        {
+            uint32_t clearRec[RECORD_WORDS] = {GRIP_CLEAR};
+            if (!AppendRaw(clearRec)) return false;
+        }
+        for (unsigned p = 0; p < SERVO_POINTS; ++p)
+        {
+            if (angles[p] == SERVO_UNSET) continue;
+            uint32_t servoRec[RECORD_WORDS] = {ServoTag((ServoPoint)p), angles[p]};
+            if (!AppendRaw(servoRec)) return false;
+        }
+    }
+    if (!AppendRaw(record)) return false;
+    CacheAxisRecord(record);
+    return true;
 }
 
 bool CalibrationStore_Save(const ArmAxis *axis)

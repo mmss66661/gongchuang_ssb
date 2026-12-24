@@ -94,6 +94,22 @@ bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position)
     return ArmPositionAllowed(id, pos, 0);
 }
 
+bool ArmEncoder_CoordinateAt(const ArmAxis *axis, int32_t position, float *mm)
+{
+    if (!axis || !mm) return false;
+    const EncoderSample *sample = SampleFor(axis->address);
+    if (!sample || !sample->referenced ||
+        !ArmPositionAllowed(axis->address, position, ARM_LIMIT_MARGIN)) return false;
+    KinScale scale = {axis->mmPerRev, axis->zeroMm};
+    float motorMm = Kin_AxisMm(scale, position - sample->offset, ZDT_POSITION_COUNTS_PER_REV);
+    *mm = ArmMeasuredCoordinate(axis->address, motorMm);
+#if ARM_ENABLE_SOFT_LIMITS
+    return *mm >= axis->minMm && *mm <= axis->maxMm;
+#else
+    return isfinite(*mm);
+#endif
+}
+
 bool ArmEncoder_Coordinate(const ArmAxis *axis, uint16_t phase, float *mm)
 {
     if (!axis || !mm) return false;

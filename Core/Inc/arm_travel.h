@@ -21,16 +21,31 @@ static inline float ArmMeasuredCoordinate(uint8_t id, float motorMm)
 
 static inline int32_t ArmTravelMin(uint8_t id)
 {
-    if (id == ROBOT_X_ID) return ARM_X_EXTEND_PHASE;
-    if (id == ROBOT_Z_ID) return ARM_Z_BOTTOM_PHASE;
+    if (id == ROBOT_X_ID) return ARM_X_MIN_POS;
+    if (id == ROBOT_Z_ID) return ARM_Z_MIN_POS;
     return 0;
 }
 
 static inline int32_t ArmTravelMax(uint8_t id)
 {
-    if (id == ROBOT_X_ID) return ARM_X_RETRACT_PHASE;
-    if (id == ROBOT_Z_ID) return (int32_t)ZDT_POSITION_COUNTS_PER_REV + ARM_Z_TOP_PHASE;
+    if (id == ROBOT_X_ID) return ARM_X_MAX_POS;
+    if (id == ROBOT_Z_ID) return ARM_Z_MAX_POS;
     return 0;
+}
+
+static inline int32_t ArmDropPosition(uint8_t id)
+{
+    if (id == ROBOT_X_ID) return ARM_DROP_X_POS;
+    if (id == ROBOT_Z_ID) return ARM_DROP_Z_POS;
+    return 0;
+}
+
+static inline bool ArmPhaseMatches(int64_t position, uint16_t phase, int tolerance)
+{
+    uint16_t wrapped = (uint16_t)((uint64_t)position & 0xFFFFu);
+    uint16_t diff = wrapped - phase;
+    return diff <= (uint16_t)tolerance ||
+           diff >= ZDT_POSITION_COUNTS_PER_REV - (uint16_t)tolerance;
 }
 
 static inline int ArmTravelDirection(uint8_t id)
@@ -53,14 +68,24 @@ static inline bool ArmPositionAllowed(uint8_t id, int64_t position, int32_t marg
 #endif
 }
 
-/* 在实测的不足一圈行程内，将 Z 高位一侧展开到 65536～73155。 */
+/* 展开多圈后，将单圈 0x31 值映射到与当前参考最接近的合法圈次。
+ * 若没有参考圈次，Z 仅在 [0..ARM_Z_TOP_PHASE] 映射到顶圈，其余映射到中间圈。 */
 static inline bool ArmPhasePosition(uint8_t id, int32_t phase, int32_t *position)
 {
     if (phase < 0 || phase >= (int32_t)ZDT_POSITION_COUNTS_PER_REV) return false;
-    if (id == ROBOT_Z_ID && phase <= ARM_Z_TOP_PHASE)
-        phase += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
-    if (!ArmPositionAllowed(id, phase, 0)) return false;
-    if (position) *position = phase;
+    int32_t expanded = phase;
+    if (id == ROBOT_Z_ID)
+    {
+        expanded += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
+        if (phase <= ARM_Z_TOP_PHASE)
+            expanded += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
+    }
+    else if (id == ROBOT_X_ID && phase <= ARM_X_RETRACT_PHASE)
+    {
+        expanded += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
+    }
+    if (!ArmPositionAllowed(id, expanded, 0)) return false;
+    if (position) *position = expanded;
     return true;
 }
 
@@ -103,13 +128,12 @@ static inline uint16_t ArmJogRpm(uint8_t id, uint16_t pulses)
     return id == ROBOT_Z_ID ? ARM_Z_JOG_RPM : ARM_X_JOG_RPM;
 }
 
-/* 通过旧首槽交接的 0x31 示教值，把 CAD 坐标换算到本次上电的 0x36 零点。 */
+/* 通过实测三槽共用交接点的展开坐标，把 CAD 坐标换算到本次上电的 0x36 零点。 */
 static inline bool ArmCadFit(ArmAxis *axis, int32_t position, int64_t counts)
 {
     uint8_t id = axis->address;
-    int32_t anchor;
-    if (!ArmPositionAllowed(id, position, 0) ||
-        !ArmPhasePosition(id, id == ROBOT_X_ID ? ARM_DROP_X : ARM_DROP_Z, &anchor))
+    int32_t anchor = ArmDropPosition(id);
+    if (!anchor || !ArmPositionAllowed(id, position, 0))
         return false;
 
     float anchorMm = GEO_CAD_SLOT_FLOOR_MM + GEO_CAD_GRIP_ABOVE_BASE_MM;

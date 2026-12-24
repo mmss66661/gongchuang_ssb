@@ -74,11 +74,24 @@ bool ArmEncoder_HasReference(uint8_t id)
     return sample && sample->referenced;
 }
 
+bool ArmEncoder_UnwrappedPosition(uint8_t id, int64_t counts, int32_t *position)
+{
+    const EncoderSample *sample = SampleFor(id);
+    if (!sample || !sample->referenced) return false;
+    int64_t pos = counts + sample->offset;
+    if (pos < INT32_MIN || pos > INT32_MAX) return false;
+    if (position) *position = (int32_t)pos;
+    return true;
+}
+
 bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position)
 {
     const EncoderSample *sample = SampleFor(id);
-    return sample && sample->referenced &&
-           llabs(counts + sample->offset - position) <= ARM_POINT_TOL;
+    if (!sample || !sample->referenced) return false;
+    int64_t pos = counts + sample->offset;
+    if (!ArmPhaseMatches(pos, (uint16_t)((uint32_t)position & 0xFFFFu), ARM_POINT_TOL))
+        return false;
+    return ArmPositionAllowed(id, pos, 0);
 }
 
 bool ArmEncoder_Coordinate(const ArmAxis *axis, uint16_t phase, float *mm)

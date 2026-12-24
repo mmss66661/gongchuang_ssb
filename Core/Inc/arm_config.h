@@ -40,22 +40,36 @@ extern ArmAxis lift, reach;
 #define ARM_LOOK_READY_MS    1200u
 #define ARM_YAW_TOL_DEG       1.0f
 
-/* Fusion 联调姿态。实际运动目标仍须通过 X/Z 编码器软限位和达妙 PMAX。 */
-#define ARM_CLEAR_Z_MM       180.0f
+/* 实测达妙避障高度：Z 高于顶段 8000（展开 139072，较放料位 128121 高 13.37 mm）后可大范围回转。 */
+#define ARM_Z_BOTTOM_PHASE     31500
+#define ARM_Z_TOP_PHASE         9600
+#define ARM_X_RETRACT_PHASE    46907
+#define ARM_X_EXTEND_PHASE     27955
+/* 展开多圈坐标（1 圈 = 65536 计数）。
+ * Z: 31500 -> 65535 -> 0 -> 65535 -> 0 -> 9600 (行程 109172 计数 ≈ 133.27 mm)
+ * X: 46907 -> 0 -> 65535 -> 27955              (行程  84488 计数 ≈ 157.95 mm) */
+#define ARM_ENABLE_SOFT_LIMITS  1
+#define ARM_Z_MIN_POS          31500
+#define ARM_Z_MAX_POS          (65536 * 2 + ARM_Z_TOP_PHASE)     /* 140672 */
+#define ARM_Z_CLEAR_POS        (65536 * 2 + 8000)                /* 139072 */
+#define ARM_X_MIN_POS          ARM_X_EXTEND_PHASE                /*  27955 */
+#define ARM_X_MAX_POS          (65536 + ARM_X_RETRACT_PHASE)     /* 112443 */
+/* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
+#define ARM_LIMIT_MARGIN         512
+
+/* 实测三槽共用放料/归位点：X=38057（初始段）、Z=62585（中间段）、达妙=-118.2°。 */
+#define ARM_TRAY_DROP_X_PHASE   38057
+#define ARM_TRAY_DROP_Z_PHASE   62585
+#define ARM_DROP_X_POS          (65536 + ARM_TRAY_DROP_X_PHASE)  /* 103593 */
+#define ARM_DROP_Z_POS          (65536 + ARM_TRAY_DROP_Z_PHASE)  /* 128121 */
+#define ARM_TRAY_DROP_YAW_DEG   (-118.2f)
+
+/* 避障高度与收臂半径。150.5 mm 对应放料位上方顶段 8000（展开 139072，高出 13.37 mm）。 */
+#define ARM_CLEAR_Z_MM       150.5f
 #define ARM_PARK_RADIUS_MM   181.0f
 #define ARM_GRIP_OFFSET_MM   GEO_CAD_GRIP_ABOVE_BASE_MM
 #define ARM_AXIS_TOL_MM      0.5f
 #define ARM_AXIS_ACCELERATION 100u
-
-/* 实测 0x31 机械端点。X 同圈，Z 上升跨过 65535 -> 0 一次。
- * 置 0 时关闭 X/Z 编码器软限位，供自由点动与重测极限使用。 */
-#define ARM_ENABLE_SOFT_LIMITS  0
-#define ARM_X_RETRACT_PHASE    64201
-#define ARM_X_EXTEND_PHASE     46138
-#define ARM_Z_BOTTOM_PHASE     31681
-#define ARM_Z_TOP_PHASE         7619
-/* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
-#define ARM_LIMIT_MARGIN         512
 
 /* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度，单位 mm。 */
 static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, GEO_CAD_SLOT_FLOOR_MM};
@@ -80,7 +94,7 @@ static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, GEO_C
 #define ARM_GRIP_WAIT_MS         450u
 #define ARM_TRAY_WAIT_MS        1400u
 
-/* 示教点使用 0x31 单圈原值与达妙输出轴角度，和毫米坐标参数独立。 */
+/* 旧示教点保留供离线仿真回放核对历史记录；实车多圈基准使用上方 ARM_DROP_*_POS。 */
 #define ARM_HOME_Z               36145
 #define ARM_HOME_X               57923
 #define ARM_HOME_YAW_DEG        (-180.0f)

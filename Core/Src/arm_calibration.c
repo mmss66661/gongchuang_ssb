@@ -407,12 +407,12 @@ static void HandleFlags(uint8_t flags, uint32_t now)
  * 等待实际位移，绝不因应答丢失重发相对指令。 */
 static bool StepComplete(int64_t counts, uint32_t now)
 {
-#if ARM_ENABLE_SOFT_LIMITS
-    int64_t delta = counts - stepStart;
-#else
-    /* 关闭软限位后单圈读数可在任意位置跨过 0/65535，按最短有符号差值计算位移。 */
-    int64_t delta = (int32_t)(int16_t)(uint16_t)(counts - stepStart);
-#endif
+    int64_t delta;
+    if (view.axis && ArmEncoder_HasReference(view.axis->address))
+        delta = counts - stepStart;
+    else
+        /* 尚未绑定 0x36 多圈零点时，单圈读数可能跨过 0/65535，按最短有符号差值计算位移。 */
+        delta = (int32_t)(int16_t)(uint16_t)(counts - stepStart);
     int64_t travel = step.expected > 0 ? delta : -delta;
     int32_t expected = abs(step.expected);
     /* 确认反馈在正确方向上已经稳定，然后按实际位置重新裁剪下一步。 */
@@ -424,7 +424,10 @@ static bool StepComplete(int64_t counts, uint32_t now)
 static void ScheduleStep(int32_t position, uint32_t now)
 {
     uint8_t id = view.axis->address;
-    uint32_t remaining = ArmRemainingPulses(id, position, direction);
+    /* 已绑定多圈 0x36 基准时执行精确软限位；未绑定时允许自由点动以便移到归位点标定。 */
+    uint32_t remaining = ArmEncoder_HasReference(id)
+                       ? ArmRemainingPulses(id, position, direction)
+                       : ZDT_PULSES_PER_REVOLUTION;
     if (!remaining)
     {
         /* 到端点只锁住本次按键，松开即可反向，不退出当前取点页。 */
@@ -473,16 +476,16 @@ static void ServiceAxis(uint32_t now)
             HandleFlags(flags, now);
             break;
         case READ_COUNTS:
-            if (view.moving)
+            if (view.moving && !ArmEncoder_HasReference(id))
             {
                 status = ArmEncoder_Poll(id);
                 if (status == HAL_BUSY) return;
-                if (status != HAL_OK || !ArmEncoder_Get(id, &phase) ||
-                    !ArmPhasePosition(id, phase, &position))
+                if (status != HAL_OK || !ArmEncoder_Get(id, &phase))
                 {
-                    MotorFault(0x31, -1, status == HAL_OK ? "单圈越界" : "单圈读取失败");
+                    MotorFault(0x31, -1, "单圈读取失败");
                     return;
                 }
+                position = phase;
                 transaction = READ_FLAGS;
                 PositionRead(position, now);
                 ScheduleStep(position, now);
@@ -492,6 +495,15 @@ static void ServiceAxis(uint32_t now)
             if (status != HAL_OK) break;
             transaction = READ_FLAGS;
             PositionRead(counts, now);
+            if (view.moving)
+            {
+                if (!ArmEncoder_UnwrappedPosition(id, counts, &position))
+                {
+                    MotorFault(0x36, -1, "多圈基准丢失");
+                    return;
+                }
+                ScheduleStep(position, now);
+            }
             break;
         case CAPTURE_PHASE:
             status = ArmEncoder_Poll(id);

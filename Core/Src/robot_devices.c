@@ -38,6 +38,8 @@ static struct
     CameraPose camera;
     bool plane, openOnly, holding;
     int32_t startPhase, lastPosition;
+    int32_t zPosition;
+    bool zPositionValid;
     uint8_t stepDirection;
     int64_t axisCounts;
     uint16_t pulses;
@@ -390,13 +392,19 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
         {
             status = ArmEncoder_Poll(axis->address);
             if (status != HAL_OK) break;
+            uint16_t phase;
             int32_t position;
-            if (!ReadArmPosition(axis->address, &position))
-                return Fail(reason, "axis_out_of_range");
-            if (!ArmEncoder_ReferenceMatches(axis->address, arm.axisCounts, position))
+            if (!ArmEncoder_Get(axis->address, &phase) ||
+                !ArmEncoder_UnwrappedPosition(axis->address, arm.axisCounts, &position) ||
+                !ArmEncoder_ReferenceMatches(axis->address, arm.axisCounts, phase))
             {
                 ArmEncoder_ClearReference(axis->address);
                 return Fail(reason, "axis_reference_lost");
+            }
+            if (axis->address == ROBOT_Z_ID)
+            {
+                arm.zPosition = position;
+                arm.zPositionValid = true;
             }
             KinScale scale = {axis->mmPerRev, axis->zeroMm};
             float motorMm = Kin_AxisMm(scale, arm.axisCounts, ZDT_POSITION_COUNTS_PER_REV);
@@ -470,6 +478,14 @@ const char *Operator_Service(void)
 
 static HAL_StatusTypeDef TurnTo(float target, const char **reason)
 {
+    if (!arm.plane && ArmEncoder_HasReference(ROBOT_Z_ID))
+    {
+        DmFeedback current = DM_Read();
+        if (current.angleValid &&
+            fabsf(target - current.positionRad) > PLANE_YAW_SPAN_DEG * DEG_TO_RAD &&
+            (!arm.zPositionValid || arm.zPosition < ARM_Z_CLEAR_POS - ARM_POINT_TOL))
+            return Fail(reason, "z_below_clear");
+    }
     if (!arm.yawEnabled)
     {
         if (!DM_Enable()) return Fail(reason, "yaw_enable");
@@ -807,6 +823,7 @@ HAL_StatusTypeDef Operator_Stop(void)
     arm.yawEnabled = false;
     arm.targetSent = false;
     arm.servoWaiting = false;
+    arm.zPositionValid = false;
     arm.phase = CHECK_AXIS;
     arm.step = 0;
     return ok ? HAL_OK : HAL_ERROR;

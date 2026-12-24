@@ -364,8 +364,32 @@ HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t address, int32_t pulses, uint16_t rpm
 {
     uint8_t direction = pulses < 0 ? ZDT_MOTOR_DIR_CCW : ZDT_MOTOR_DIR_CW;
     uint32_t magnitude = pulses < 0 ? -(int64_t)pulses : pulses;
-    /* 机械臂单轴独立启动，禁止留在底盘广播同步队列。 */
-    return SendPosition(address, direction, rpm, acceleration, magnitude, 1u, false, true);
+    uint8_t command[13] = {
+        address,
+        0xFDu,
+        direction,
+        (uint8_t)(rpm >> 8),
+        (uint8_t)rpm,
+        acceleration,
+        (uint8_t)(magnitude >> 24),
+        (uint8_t)(magnitude >> 16),
+        (uint8_t)(magnitude >> 8),
+        (uint8_t)magnitude,
+        1u,
+        0u,
+        ZDT_CHECKSUM
+    };
+    /* 机械臂单轴独立启动，禁止留在底盘广播同步队列。
+     * 驱动器对独立位置指令只在到位后回 0x9F，不能在发令时阻塞等应答；
+     * 发出后由状态标志和实际位置核对到位。 */
+    if (bus.pending || bus.retryRead) return HAL_BUSY;
+    if (HAL_GetTick() - bus.lastMs < ZDT_FRAME_GAP_MS) return HAL_BUSY;
+    __HAL_UART_CLEAR_OREFLAG(&huart4);
+    HAL_StatusTypeDef status = WriteFrame(ZDT_DBG_CMD_RELATIVE, command, sizeof(command));
+    bus.lastMs = HAL_GetTick();
+    zdt_dbg_relative_status = status;
+    zdt_dbg_relative_cmd_count++;
+    return status;
 }
 
 HAL_StatusTypeDef ZDT_PollSync(void)

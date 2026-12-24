@@ -60,6 +60,9 @@ static inline bool ArmPositionAllowed(uint8_t id, int64_t position, int32_t marg
     int32_t lower = ArmTravelMin(id);
     if (!lower) return false;
 #if ARM_ENABLE_SOFT_LIMITS
+    /* 当前停靠位置可在软下限下方留一个余量，运动目标仍按完整余量限制。 */
+    if (margin == 0 && position >= (int64_t)lower - ARM_LIMIT_MARGIN)
+        return position <= ArmTravelMax(id);
     return position >= lower + margin && position <= ArmTravelMax(id) - margin;
 #else
     (void)position;
@@ -94,6 +97,39 @@ static inline bool ArmPhaseTargetAllowed(uint8_t id, uint16_t phase)
     int32_t position;
     return ArmPhasePosition(id, phase, &position) &&
            ArmPositionAllowed(id, position, ARM_LIMIT_MARGIN);
+}
+
+/* 上电配对：驱动器 0x36 零点在 Z 轴底部停靠处。
+ * 结合 0x36 计数和 0x31 相位选出离底部端点最近的合法圈次。 */
+static inline bool ArmCadPosition(uint8_t id, int32_t phase, int64_t counts, int32_t *position)
+{
+    if (id != ROBOT_Z_ID) return ArmPhasePosition(id, phase, position);
+    if (phase < 0 || phase >= (int32_t)ZDT_POSITION_COUNTS_PER_REV) return false;
+    int64_t zero = ((int64_t)phase - counts) % ZDT_POSITION_COUNTS_PER_REV;
+    if (zero < 0) zero += ZDT_POSITION_COUNTS_PER_REV;
+    int64_t lower = (int64_t)ARM_Z_MIN_POS - ARM_LIMIT_MARGIN;
+    int64_t upper = ArmTravelMax(id);
+    int64_t chosen = 0;
+    bool found = false;
+    for (int turn = -1; turn <= 2; ++turn)
+    {
+        int64_t offset = zero + (int64_t)turn * ZDT_POSITION_COUNTS_PER_REV;
+        if (offset < lower || offset > upper) continue;
+        int64_t distance = offset - ARM_Z_MIN_POS;
+        if (distance < 0) distance = -distance;
+        int64_t best = chosen - ARM_Z_MIN_POS;
+        if (best < 0) best = -best;
+        if (!found || distance < best)
+        {
+            chosen = offset;
+            found = true;
+        }
+    }
+    if (!found) return false;
+    int64_t pos = counts + chosen;
+    if (!ArmPositionAllowed(id, pos, 0)) return false;
+    if (position) *position = (int32_t)pos;
+    return true;
 }
 
 /* 首步微调，长按分段快移，终点前留一段低速行程。 */

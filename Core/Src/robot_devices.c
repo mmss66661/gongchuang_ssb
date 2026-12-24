@@ -49,6 +49,10 @@ static struct
     uint32_t lastCommandMs, enableMs, lastSequence;
     unsigned stableFrames, step;
     AxisPhase phase;
+    float commandBias;
+    uint8_t corrections;
+    uint32_t waitMs;
+    bool refRetry;
 } arm;
 
 static struct
@@ -368,11 +372,16 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
                 return Fail(reason, "axis_stall");
             if (arm.phase == CHECK_AXIS)
             {
+                arm.commandBias = 0.0f;
+                arm.corrections = 0;
+                arm.verified = 0;
+                arm.refRetry = false;
                 if (!(flags & ZDT_STATUS_ENABLED)) arm.phase = ENABLE_AXIS;
                 else arm.phase = READ_AXIS;
             }
             else if (!(flags & ZDT_STATUS_ENABLED)) return Fail(reason, "axis_disabled");
             else if (flags & ZDT_STATUS_AT_TARGET) arm.phase = VERIFY_AXIS;
+            else if (HAL_GetTick() - arm.waitMs >= 50u) arm.phase = VERIFY_AXIS;
             break;
         case ENABLE_AXIS:
             status = ZDT_PollEnable(axis->address);
@@ -395,9 +404,22 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
                 !ArmEncoder_UnwrappedPosition(axis->address, arm.axisCounts, &position) ||
                 !ArmEncoder_ReferenceMatches(axis->address, arm.axisCounts, phase))
             {
+                /* 到位标志可能早于电机停稳。0x36 与 0x31 采样之间仍在移动时，
+                 * 回 VERIFY_AXIS 正常重读 0x36 再核对；位置不变才判基准丢失。 */
+                if (arm.phase == VERIFY_AXIS_ENCODER)
+                {
+                    if (!arm.refRetry || abs(position - arm.lastPosition) > ARM_POINT_TOL)
+                    {
+                        arm.refRetry = true;
+                        arm.lastPosition = position;
+                        arm.phase = VERIFY_AXIS;
+                        break;
+                    }
+                }
                 ArmEncoder_ClearReference(axis->address);
                 return Fail(reason, "axis_reference_lost");
             }
+            arm.refRetry = false;
             if (axis->address == ROBOT_Z_ID)
             {
                 arm.zPosition = position;
@@ -410,23 +432,77 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
             if (!InRange(measured, axis->minMm - ARM_AXIS_TOL_MM, axis->maxMm + ARM_AXIS_TOL_MM))
                 return Fail(reason, "axis_out_of_range");
 #endif
-            float tolerance = observation.returning ?
+            /* 仅最终拍照姿态使用 64 计数精度；抬升/收臂等中间步骤沿用 0.5 mm。 */
+            bool finalPose = observation.returning && (arm.step == 3u || arm.step == 4u);
+            float tolerance = finalPose ?
                 fabsf(axis->mmPerRev) * ARM_POINT_TOL / ZDT_POSITION_COUNTS_PER_REV : ARM_AXIS_TOL_MM;
+            if (arm.phase == READ_AXIS_ENCODER)
+            {
+                if (fabsf(measured - target) <= tolerance)
+                {
+                    arm.phase = CHECK_AXIS;
+                    return HAL_OK;
+                }
+                arm.phase = COMMAND_AXIS;
+                break;
+            }
+            int32_t stableTol = ARM_POINT_TOL / 4;
             if (fabsf(measured - target) <= tolerance)
             {
                 arm.phase = CHECK_AXIS;
                 return HAL_OK;
             }
-            arm.phase = arm.phase == READ_AXIS_ENCODER ? COMMAND_AXIS : WAIT_AXIS;
+            if (!finalPose)
+            {
+                /* 中间步骤按残差闭环修正驱动器上行到位偏差。 */
+                if (arm.verified == 0 || abs(position - arm.lastPosition) > stableTol)
+                {
+                    arm.lastPosition = position;
+                    arm.verified = 1;
+                    arm.phase = WAIT_AXIS;
+                    arm.waitMs = HAL_GetTick();
+                    break;
+                }
+                arm.lastPosition = position;
+                if (++arm.verified < 2u)
+                {
+                    arm.phase = WAIT_AXIS;
+                    arm.waitMs = HAL_GetTick();
+                    break;
+                }
+                arm.verified = 0;
+                float residual = target - measured;
+                if (arm.corrections < 4u)
+                {
+                    arm.commandBias += residual;
+                    arm.corrections++;
+                    arm.phase = COMMAND_AXIS;
+                    break;
+                }
+            }
+            arm.phase = WAIT_AXIS;
+            arm.waitMs = HAL_GetTick();
             break;
         }
         case COMMAND_AXIS:
         {
             int32_t pulses;
-            if (!AxisPulses(axis, target, &pulses)) return Fail(reason, "target_out_of_range");
+            float commandTarget = target + arm.commandBias;
+            if (!AxisPulses(axis, commandTarget, &pulses))
+            {
+                if (arm.commandBias == 0.0f || !AxisPulses(axis, target, &pulses))
+                    return Fail(reason, "target_out_of_range");
+                arm.commandBias = 0.0f;
+            }
             status = ZDT_PollAbsolute(axis->address, pulses, axis->rpm,
                                       ARM_AXIS_ACCELERATION);
-            if (status == HAL_OK) arm.phase = WAIT_AXIS;
+            if (status == HAL_OK)
+            {
+                arm.phase = WAIT_AXIS;
+                arm.verified = 0;
+                arm.refRetry = false;
+                arm.waitMs = HAL_GetTick();
+            }
             break;
         }
         default:
@@ -466,9 +542,9 @@ const char *Operator_Service(void)
     }
     if (arm.targetSent && now - arm.lastCommandMs >= 10u)
     {
-        if (!DM_Position(arm.yawTarget, YawSpeed()))
-            return "yaw_send";
-        arm.lastCommandMs = now;
+        /* CAN 邮箱瞬时忙时下轮重试；DM 掉线由上方反馈检查发现。 */
+        if (DM_Position(arm.yawTarget, YawSpeed()))
+            arm.lastCommandMs = now;
     }
     return NULL;
 }

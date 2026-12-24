@@ -344,14 +344,14 @@ HAL_StatusTypeDef Calibration_PollCadReference(uint8_t id, bool start)
     static uint8_t stage;
     static int64_t firstCounts;
     static int32_t position;
+    static uint16_t phaseValue;
     if (start) stage = BEFORE_PHASE;
 
     if (stage == READ_PHASE)
     {
         HAL_StatusTypeDef status = ArmEncoder_Poll(id);
         if (status != HAL_OK) return status;
-        uint16_t phase;
-        if (!ArmEncoder_Get(id, &phase) || !ArmPhasePosition(id, phase, &position))
+        if (!ArmEncoder_Get(id, &phaseValue))
             return HAL_ERROR;
         stage = AFTER_PHASE;
         return HAL_BUSY;
@@ -369,6 +369,7 @@ HAL_StatusTypeDef Calibration_PollCadReference(uint8_t id, bool start)
 
     ArmAxis *axis = id == ROBOT_X_ID ? &reach : &lift;
     if (!Calibration_CadPending(id) || llabs(counts - firstCounts) > JOG_NOISE ||
+        !ArmCadPosition(id, phaseValue, counts, &position) ||
         !ArmCadFit(axis, position, counts)) return HAL_ERROR;
     ArmEncoder_SetReference(id, position - counts);
     referenced |= 1u << id;

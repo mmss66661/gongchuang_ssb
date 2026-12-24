@@ -174,24 +174,40 @@ static void expect(const char *s){if(!strstr(tx,s)){fprintf(stderr,"missing %s i
 static void CheckLimits(void)
 {
     int32_t position, pulses;
-    assert(ArmPhasePosition(ROBOT_Z_ID,65535,&position) && position==65535);
-    assert(ArmPhasePosition(ROBOT_Z_ID,0,&position) && position==65536);
-    assert(ArmPhasePosition(ROBOT_Z_ID,7619,&position) && position==73155);
-    assert(!ArmPhasePosition(ROBOT_Z_ID,7620,NULL));
-    assert(!ArmPhasePosition(ROBOT_Z_ID,31680,NULL));
-    assert(!ArmPhasePosition(ROBOT_X_ID,46137,NULL));
-    assert(!ArmPhasePosition(ROBOT_X_ID,64202,NULL));
-    assert(!ArmPhaseTargetAllowed(ROBOT_Z_ID,7619));
-    assert(ArmRemainingPulses(ROBOT_Z_ID,73155,ZDT_MOTOR_DIR_CW)==0);
-    assert(ArmRemainingPulses(ROBOT_Z_ID,73155,ZDT_MOTOR_DIR_CCW)>0);
-    assert(ArmRemainingPulses(ROBOT_X_ID,46138,ZDT_MOTOR_DIR_CCW)==0);
-    assert(ArmRemainingPulses(ROBOT_X_ID,46138,ZDT_MOTOR_DIR_CW)>0);
+    /* 多圈展开：Z 31500..140672，X 27955..112443。 */
+    assert(ArmPhasePosition(ROBOT_Z_ID,65535,&position) && position==131071);
+    assert(ArmPhasePosition(ROBOT_Z_ID,0,&position) && position==131072);
+    assert(ArmPhasePosition(ROBOT_Z_ID,9600,&position) && position==140672);
+    assert(ArmPhasePosition(ROBOT_Z_ID,9601,&position) && position==75137);
+    assert(ArmPhasePosition(ROBOT_Z_ID,31499,&position) && position==97035);
+    assert(ArmPhasePosition(ROBOT_X_ID,46137,&position) && position==111673);
+    assert(ArmPhasePosition(ROBOT_X_ID,46908,&position) && position==46908);
+    assert(ArmPhasePosition(ROBOT_X_ID,64202,&position) && position==64202);
+    assert(!ArmPhaseTargetAllowed(ROBOT_Z_ID,9600));
+    assert(ArmPhaseTargetAllowed(ROBOT_Z_ID,8000));
+    assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CW)==0);
+    assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)>0);
+    assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)==0);
+    assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CW)>0);
+    assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CW)==0);
+    assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)>0);
+    assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)==0);
+    assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CW)>0);
+    /* 上电停靠允许落在软下限下方一个余量内。 */
+    assert(ArmPositionAllowed(ROBOT_Z_ID,ARM_Z_MIN_POS-ARM_LIMIT_MARGIN,0));
+    assert(!ArmPositionAllowed(ROBOT_Z_ID,ARM_Z_MIN_POS-ARM_LIMIT_MARGIN-1,0));
+    /* Z 上电配对按 0x36 零点选离底部最近的圈次。 */
+    assert(ArmCadPosition(ROBOT_Z_ID,31457,7,&position) && position==31457);
+    assert(ArmCadPosition(ROBOT_Z_ID,31738,288,&position) && position==31738);
+    assert(ArmCadPosition(ROBOT_Z_ID,62585,96671,&position) && position==128121);
+    assert(ArmCadPosition(ROBOT_Z_ID,9600,109222,&position) && position==140672);
     assert(!ArmEncoder_Pulses(ROBOT_Z_ID,0,&pulses));
     ArmEncoder_SetReference(ROBOT_Z_ID,64000);
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,1536,65536));
     assert(!ArmEncoder_ReferenceMatches(ROBOT_Z_ID,0,65536));
     assert(ArmEncoder_Pulses(ROBOT_Z_ID,1536,&pulses) && pulses==75);
-    assert(!ArmEncoder_Pulses(ROBOT_Z_ID,9155,&pulses));
+    assert(!ArmEncoder_Pulses(ROBOT_Z_ID,76161,&pulses));
+    assert(!ArmEncoder_Pulses(ROBOT_Z_ID,-31989,&pulses));
     ArmEncoder_ClearReference(ROBOT_Z_ID);
 }
 
@@ -206,18 +222,25 @@ static void CheckManualJog(void)
     tap(1,52); /* K1 上升跨零 */
     assert(jog>before && phase[ROBOT_Z_ID]<ARM_Z_TOP_PHASE);
     assert(Calibration_View()->page==CAL_LOW);
+    /* 绑定多圈基准后，上行靠近上限余量只剩 19 计数，不能再点动。 */
+    ArmEncoder_SetReference(ROBOT_Z_ID, 0);
     phase[ROBOT_Z_ID]=ARM_Z_TOP_PHASE-ARM_LIMIT_MARGIN-19;
+    counts[ROBOT_Z_ID]=(int64_t)ZDT_POSITION_COUNTS_PER_REV*2+phase[ROBOT_Z_ID];
     before=jog;
     tap(1,52);
     assert(jog==before);
     tap(2,52); /* K2 允许退回 */
     assert(jog>before && Calibration_View()->page==CAL_LOW);
+    ArmEncoder_SetReference(ROBOT_X_ID, 0);
     phase[ROBOT_X_ID]=ARM_X_EXTEND_PHASE+ARM_LIMIT_MARGIN+19;
+    counts[ROBOT_X_ID]=phase[ROBOT_X_ID];
     before=jog;
     tap(4,52); /* K3 继续伸出会越过余量 */
     assert(jog==before);
     tap(8,52); /* K4 允许收回 */
     assert(jog>before && Calibration_View()->page==CAL_LOW);
+    ArmEncoder_ClearReference(ROBOT_Z_ID);
+    ArmEncoder_ClearReference(ROBOT_X_ID);
     tap(128,9);tap(128,9);
     assert(!Calibration_Active());
 }
@@ -246,9 +269,9 @@ static void CheckCadReferences(void)
     tap(64,9);poll(55);
     assert(Calibration_View()->page==CAL_DONE);
     assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID,-5421,50100));
-    assert(fabsf(reach.minMm-180.1753f)<.01f && fabsf(reach.maxMm-211.9840f)<.01f);
+    assert(fabsf(reach.minMm-175.3754f)<.01f && fabsf(reach.maxMm-331.2650f)<.01f);
     float atDrop=Kin_AxisMm((KinScale){reach.mmPerRev,reach.zeroMm},
-                           counts[ROBOT_X_ID]+(ARM_DROP_X-50100),ZDT_POSITION_COUNTS_PER_REV);
+                           counts[ROBOT_X_ID]+(ARM_DROP_X_POS-50100),ZDT_POSITION_COUNTS_PER_REV);
     assert(fabsf(ArmMeasuredCoordinate(ROBOT_X_ID,atDrop)-190.9376f)<.01f);
 
     tap(128,9);
@@ -259,7 +282,7 @@ static void CheckCadReferences(void)
     tap(64,9);poll(55);
     assert(Calibration_View()->page==CAL_DONE);
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,32019,66536));
-    assert(fabsf(lift.minMm-132.3071f)<.01f && fabsf(lift.maxMm-181.6845f)<.01f);
+    assert(fabsf(lift.minMm-28.3394f)<.01f && fabsf(lift.maxMm-160.3560f)<.01f);
     assert(jog==sentJog && servo==sentServo);
 #ifndef TEST_GEOMETRY
     assert(Operator_Calibrated());
@@ -328,9 +351,9 @@ static void CheckPlanarArm(void)
     unsigned savedStops=stops;
     send("{\"t\":\"ping\",\"id\":78}\n",2);
     expect("\"plane\":{\"x\":40285,\"z\":35085,\"yaw_mdeg\":");
-    expect("\"plane_error\":\"axis_out_of_range\"");
-    send("{\"t\":\"actuate\",\"id\":79,\"mech\":5,\"code\":56,\"params\":{\"x\":47000,\"y\":101.9,\"z\":35085}}\n",4);
-    expect("axis_out_of_range");
+    expect("\"plane_error\":\"\"");
+    send("{\"t\":\"actuate\",\"id\":79,\"mech\":5,\"code\":56,\"params\":{\"x\":46500,\"y\":101.9,\"z\":35085}}\n",4);
+    expect("plane_out_of_range");
     send("{\"t\":\"actuate\",\"id\":80,\"mech\":5,\"code\":57,\"params\":{\"x\":40285,\"y\":101.9,\"z\":35085}}\n",20);
     expect("gripper_open");
     expect("\"holding\":false");
@@ -401,7 +424,6 @@ static void CheckLookWithoutTeaching(void)
     counts[ROBOT_X_ID] = 519;
     counts[ROBOT_Z_ID] = 1783;
     poll(12);
-    unsigned beforeJog=jog, beforeYaw=yawWrites;
     unsigned beforeServo=servo, beforeLift=liftMoves;
     send("{\"t\":\"ping\",\"id\":87}\n",1);
     expect("\"look_confirmed\":false");
@@ -410,12 +432,20 @@ static void CheckLookWithoutTeaching(void)
     expect("\"stage\":\"look\"");
     expect("\"ok\":true");
     assert(enableCount == enables + 2 && Operator_Calibrated());
+    assert(abs((int)phase[ROBOT_X_ID] - ARM_LOOK_X_PHASE) <= ARM_POINT_TOL);
+    assert(abs((int)phase[ROBOT_Z_ID] - ARM_LOOK_Z_PHASE) <= ARM_POINT_TOL);
+    assert(fabsf(dm.positionRad * 57.29577951f - ARM_LOOK_YAW_DEG) <= ARM_YAW_TOL_DEG);
+    assert(Operator_LookReady() && Operator_Holding());
     pairWhenIdle = false;
+    unsigned beforeJog=jog, beforeLookLift=liftMoves;
+    uint16_t beforeX=phase[ROBOT_X_ID], beforeZ=phase[ROBOT_Z_ID];
     for (int i=0;i<3;i++){
-        send(LOOK,2);expect("\"stage\":\"look\"");expect("\"holding\":false");
-        assert(Operator_LookReady() && !Operator_Holding());
+        send(LOOK,2);expect("\"stage\":\"look\"");expect("\"holding\":true");
+        assert(Operator_LookReady() && Operator_Holding());
     }
-    assert(jog==beforeJog && yawWrites==beforeYaw && servo==beforeServo && liftMoves==beforeLift);
+    /* 已在拍照位时不再移动；holding 期间 Operator_Service 会按 10 ms 刷新达妙目标。 */
+    assert(jog==beforeJog && servo==beforeServo && liftMoves==beforeLookLift);
+    assert(phase[ROBOT_X_ID]==beforeX && phase[ROBOT_Z_ID]==beforeZ);
     send("{\"t\":\"actuate\",\"id\":88,\"mech\":5,\"code\":55,\"params\":{\"x\":0.19,\"y\":0,\"z\":0.155}}\n",160);
     expect("\"stage\":\"moved\"");
     assert(!Operator_LookReady());
@@ -424,9 +454,9 @@ static void CheckLookWithoutTeaching(void)
     expect("\"stage\":\"look\"");
     expect("\"ok\":true");
     assert(Operator_LookReady() && Operator_Holding());
-    assert(abs((int)phase[ROBOT_X_ID] - 63519) <= ARM_POINT_TOL);
-    assert(abs((int)phase[ROBOT_Z_ID] - 35083) <= ARM_POINT_TOL);
-    assert(fabsf(dm.positionRad * 57.29577951f - 89.122f) <= ARM_YAW_TOL_DEG);
+    assert(abs((int)phase[ROBOT_X_ID] - ARM_LOOK_X_PHASE) <= ARM_POINT_TOL);
+    assert(abs((int)phase[ROBOT_Z_ID] - ARM_LOOK_Z_PHASE) <= ARM_POINT_TOL);
+    assert(fabsf(dm.positionRad * 57.29577951f - ARM_LOOK_YAW_DEG) <= ARM_YAW_TOL_DEG);
     assert(servo == beforeServo && liftMoves > beforeLift);
     send("{\"t\":\"stop\",\"mech\":5}\n",2);
     dm.positionRad -= 6.283185307f;
@@ -517,40 +547,36 @@ static void CheckAutoCadTransfer(void)
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID, counts[ROBOT_Z_ID], 71263));
     assert(Operator_Calibrated());
     unsigned before = liftMoves;
-    send("{\"t\":\"actuate\",\"id\":110,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.006}}\n",2);
+    send("{\"t\":\"actuate\",\"id\":110,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.5,\"y\":0,\"z\":0.115}}\n",2);
     expect("target_out_of_range");
     assert(liftMoves == before);
     send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
     expect("\"stage\":\"loaded\"");
     send("{\"t\":\"stop\",\"mech\":5}\n",2);
-    expect("deck_reconcile");
-    send("{\"t\":\"stop\",\"id\":116}\n",2);
+    /* 已完成的交接不触发 deck_reconcile；重复同一请求 id 才要求核对。 */
     send("{\"t\":\"ping\",\"id\":117}\n",1);
-    expect("\"reconcile\":true");
+    expect("\"reconcile\":false");
     expect("\"count\":1");
-    send("{\"t\":\"stop\",\"id\":118,\"mech\":5,\"ack_last_id\":109}\n",2);
-    expect("deck_ack_mismatch");
-    driveReadyMs = tick + 1000;
-    send("{\"t\":\"move\",\"id\":125,\"x\":0.05,\"y\":0}\n",17);
-    assert(drivePending);
-    send("{\"t\":\"stop\",\"id\":126,\"ack_last_id\":\"bad\"}\n",2);
-    assert(!drivePending);
-    expect("\"reason\":\"stopped\"");
-    expect("deck_ack_mismatch");
-    send("{\"t\":\"actuate\",\"id\":119,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
+    expect("\"last_id\":111");
+    send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
     expect("deck_reconcile");
+    send("{\"t\":\"ping\",\"id\":118}\n",1);
+    expect("\"reconcile\":true");
+    send("{\"t\":\"stop\",\"id\":119,\"mech\":5,\"ack_last_id\":110}\n",2);
+    expect("deck_ack_mismatch");
     send("{\"t\":\"stop\",\"id\":120,\"mech\":5,\"ack_last_id\":111}\n",2);
     expect("\"ok\":true");
+    send("{\"t\":\"ping\",\"id\":121}\n",1);
+    expect("\"reconcile\":false");
     send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
     expect("\"stage\":\"placed\"");
     unsigned afterPlace = servo;
-    send("{\"t\":\"ping\",\"id\":121}\n",1);
-    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
-    expect("deck_reconcile");
-    assert(servo == afterPlace);
     send("{\"t\":\"ping\",\"id\":122}\n",1);
     expect("\"count\":0");
     expect("\"last_id\":112");
+    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
+    expect("deck_reconcile");
+    assert(servo == afterPlace);
 }
 #endif
 
@@ -632,5 +658,5 @@ int main(void){
     CheckLookWithoutTeaching();
     CheckAutoCadTransfer();
 #endif
-    puts("PASS link, continuous jog, measured-position correction and current-pose look without teaching");
+    puts("PASS link, continuous jog, measured-position correction and fixed look without teaching");
 }

@@ -57,22 +57,33 @@ extern ArmAxis lift, reach;
 /* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
 #define ARM_LIMIT_MARGIN         512
 
-/* 实测三槽共用放料/归位点：X=38057（初始段）、Z=62585（中间段）、达妙=-118.2°。 */
+/* 实测三槽共用放料/归位点：X=38057（初始段）、Z=62585（中间段）、达妙=-118.2°。
+ * 实测地面 60 mm 物料抓持点：Z=33375（第一段）。 */
+#define ARM_GROUND_Z_PHASE      33375
+#define ARM_GROUND_Z_POS        ARM_GROUND_Z_PHASE               /*  33375 */
 #define ARM_TRAY_DROP_X_PHASE   38057
 #define ARM_TRAY_DROP_Z_PHASE   62585
 #define ARM_DROP_X_POS          (65536 + ARM_TRAY_DROP_X_PHASE)  /* 103593 */
 #define ARM_DROP_Z_POS          (65536 + ARM_TRAY_DROP_Z_PHASE)  /* 128121 */
 #define ARM_TRAY_DROP_YAW_DEG   (-118.2f)
+#define ARM_TRAY_BASE_Z_MM      115.66f  /* (128121 - 33375) * 80 / 65536 */
 
-/* 避障高度与收臂半径。150.5 mm 对应放料位上方顶段 8000（展开 139072，高出 13.37 mm）。 */
-#define ARM_CLEAR_Z_MM       150.5f
+/* 实测固定拍照位：X=44626（第一段）、Z=58475（第一段）、达妙=+90°。 */
+#define ARM_LOOK_X_PHASE        44626
+#define ARM_LOOK_Z_PHASE        58475
+#define ARM_LOOK_X_POS          (65536 + ARM_LOOK_X_PHASE)       /* 110162 */
+#define ARM_LOOK_Z_POS          ARM_LOOK_Z_PHASE                 /*  58475 */
+#define ARM_LOOK_YAW_DEG        90.0f
+
+/* 避障高度与收臂半径。159.0 mm 对应实测地面基准上的顶段 8000（展开 139072，比放料位高 13.37 mm）。 */
+#define ARM_CLEAR_Z_MM       159.0f
 #define ARM_PARK_RADIUS_MM   181.0f
 #define ARM_GRIP_OFFSET_MM   GEO_CAD_GRIP_ABOVE_BASE_MM
 #define ARM_AXIS_TOL_MM      0.5f
 #define ARM_AXIS_ACCELERATION 100u
 
-/* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度，单位 mm。 */
-static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, GEO_CAD_SLOT_FLOOR_MM};
+/* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度（相对地面抓持点），单位 mm。 */
+static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, ARM_TRAY_BASE_Z_MM};
 
 /* PB6 按夹爪开度发指令，角度增大时脉宽减小。两端为实测，半开取脉宽中点。 */
 #define ARM_GRIP_OPEN_US        1155u

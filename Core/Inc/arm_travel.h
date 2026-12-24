@@ -136,7 +136,7 @@ static inline bool ArmCadFit(ArmAxis *axis, int32_t position, int64_t counts)
     if (!anchor || !ArmPositionAllowed(id, position, 0))
         return false;
 
-    float anchorMm = GEO_CAD_SLOT_FLOOR_MM + GEO_CAD_GRIP_ABOVE_BASE_MM;
+    float anchorMm = ARM_TRAY_BASE_Z_MM + GEO_CAD_GRIP_ABOVE_BASE_MM;
     float scale = GEO_Z_MM_PER_REV;
     if (id == ROBOT_X_ID)
     {

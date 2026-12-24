@@ -47,7 +47,9 @@ extern ArmAxis lift, reach;
 #define ARM_AXIS_TOL_MM      0.5f
 #define ARM_AXIS_ACCELERATION 100u
 
-/* 实测 0x31 机械端点。X 同圈，Z 上升跨过 65535 -> 0 一次。 */
+/* 实测 0x31 机械端点。X 同圈，Z 上升跨过 65535 -> 0 一次。
+ * 置 0 时关闭 X/Z 编码器软限位，供自由点动与重测极限使用。 */
+#define ARM_ENABLE_SOFT_LIMITS  0
 #define ARM_X_RETRACT_PHASE    64201
 #define ARM_X_EXTEND_PHASE     46138
 #define ARM_Z_BOTTOM_PHASE     31681

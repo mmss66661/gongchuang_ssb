@@ -43,7 +43,14 @@ static inline int ArmTravelDirection(uint8_t id)
 static inline bool ArmPositionAllowed(uint8_t id, int64_t position, int32_t margin)
 {
     int32_t lower = ArmTravelMin(id);
-    return lower && position >= lower + margin && position <= ArmTravelMax(id) - margin;
+    if (!lower) return false;
+#if ARM_ENABLE_SOFT_LIMITS
+    return position >= lower + margin && position <= ArmTravelMax(id) - margin;
+#else
+    (void)position;
+    (void)margin;
+    return true;
+#endif
 }
 
 /* 在实测的不足一圈行程内，将 Z 高位一侧展开到 65536～73155。 */
@@ -77,11 +84,16 @@ static inline bool ArmPhaseTargetAllowed(uint8_t id, uint16_t phase)
 static inline uint32_t ArmRemainingPulses(uint8_t id, int32_t position, uint8_t direction)
 {
     if (!ArmPositionAllowed(id, position, 0) || direction > ZDT_MOTOR_DIR_CCW) return 0;
+#if ARM_ENABLE_SOFT_LIMITS
     int32_t room = direction == ZDT_MOTOR_DIR_CW
                  ? ArmTravelMax(id) - ARM_LIMIT_MARGIN - position
                  : position - ArmTravelMin(id) - ARM_LIMIT_MARGIN;
     if (room <= 0) return 0;
     return (uint32_t)room * ZDT_PULSES_PER_REVOLUTION / ZDT_POSITION_COUNTS_PER_REV;
+#else
+    (void)position;
+    return ZDT_PULSES_PER_REVOLUTION;
+#endif
 }
 
 static inline uint16_t ArmJogRpm(uint8_t id, uint16_t pulses)

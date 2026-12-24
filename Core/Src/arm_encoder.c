@@ -91,7 +91,11 @@ bool ArmEncoder_Coordinate(const ArmAxis *axis, uint16_t phase, float *mm)
     KinScale scale = {axis->mmPerRev, axis->zeroMm};
     float motorMm = Kin_AxisMm(scale, position - sample->offset, ZDT_POSITION_COUNTS_PER_REV);
     *mm = ArmMeasuredCoordinate(axis->address, motorMm);
+#if ARM_ENABLE_SOFT_LIMITS
     return *mm >= axis->minMm && *mm <= axis->maxMm;
+#else
+    return isfinite(*mm);
+#endif
 }
 
 /* 0x36 的零点由驱动器决定。跨零后也用标定配对关系核查目标及脉冲取整。 */
@@ -101,14 +105,16 @@ bool ArmEncoder_Pulses(uint8_t id, float counts, int32_t *pulses)
     double value = counts;
     if (!sample || !sample->referenced || !isfinite(value) || fabs(value) > UINT32_MAX)
         return false;
+    double countsPerPulse = (double)ZDT_POSITION_COUNTS_PER_REV / ZDT_PULSES_PER_REVOLUTION;
+    int32_t n = (int32_t)lround(value / countsPerPulse);
+#if ARM_ENABLE_SOFT_LIMITS
     double lower = ArmTravelMin(id) + ARM_LIMIT_MARGIN;
     double upper = ArmTravelMax(id) - ARM_LIMIT_MARGIN;
     double position = value + sample->offset;
     if (position < lower || position > upper) return false;
-    double countsPerPulse = (double)ZDT_POSITION_COUNTS_PER_REV / ZDT_PULSES_PER_REVOLUTION;
-    int32_t n = (int32_t)lround(value / countsPerPulse);
     if (n * countsPerPulse + sample->offset < lower) ++n;
     if (n * countsPerPulse + sample->offset > upper) --n;
+#endif
     if (pulses) *pulses = n;
     return true;
 }

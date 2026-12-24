@@ -407,7 +407,12 @@ static void HandleFlags(uint8_t flags, uint32_t now)
  * 等待实际位移，绝不因应答丢失重发相对指令。 */
 static bool StepComplete(int64_t counts, uint32_t now)
 {
+#if ARM_ENABLE_SOFT_LIMITS
     int64_t delta = counts - stepStart;
+#else
+    /* 关闭软限位后单圈读数可在任意位置跨过 0/65535，按最短有符号差值计算位移。 */
+    int64_t delta = (int32_t)(int16_t)(uint16_t)(counts - stepStart);
+#endif
     int64_t travel = step.expected > 0 ? delta : -delta;
     int32_t expected = abs(step.expected);
     /* 确认反馈在正确方向上已经稳定，然后按实际位置重新裁剪下一步。 */

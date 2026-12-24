@@ -263,8 +263,12 @@ static bool Solve(ArmPoint point, ArmPose *pose, float previousDeg, float maxRad
     pose->heightMm = q.heightMm;
     pose->motorRad = (ARM_YAW_ZERO_DEG + pose->yawDeg * ARM_YAW_RATIO) * DEG_TO_RAD;
     return pose->radiusMm > 0 &&
+#if ARM_ENABLE_SOFT_LIMITS
            InRange(pose->radiusMm, reach.minMm, reach.maxMm) &&
            InRange(pose->heightMm, lift.minMm, tool ? lift.maxMm : ARM_CLEAR_Z_MM) &&
+#else
+           ((void)tool, true) &&
+#endif
            AxisPulses(&reach, pose->radiusMm, NULL) &&
            AxisPulses(&lift, pose->heightMm, NULL) &&
            InRange(pose->motorRad, -maxRad, maxRad);
@@ -397,8 +401,10 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
             KinScale scale = {axis->mmPerRev, axis->zeroMm};
             float motorMm = Kin_AxisMm(scale, arm.axisCounts, ZDT_POSITION_COUNTS_PER_REV);
             float measured = ArmMeasuredCoordinate(axis->address, motorMm);
+#if ARM_ENABLE_SOFT_LIMITS
             if (!InRange(measured, axis->minMm - ARM_AXIS_TOL_MM, axis->maxMm + ARM_AXIS_TOL_MM))
                 return Fail(reason, "axis_out_of_range");
+#endif
             float tolerance = observation.returning ?
                 fabsf(axis->mmPerRev) * ARM_POINT_TOL / ZDT_POSITION_COUNTS_PER_REV : ARM_AXIS_TOL_MM;
             if (fabsf(measured - target) <= tolerance)

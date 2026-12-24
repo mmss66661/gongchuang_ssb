@@ -27,7 +27,7 @@
 #define ROBOT_LCD_FLIP_180        0
 #define ROBOT_LCD_INVERT          0
 
-/* USART1 的电机地址与上位机的 mech 编号分属两套协议。 */
+/* UART4 的电机地址与上位机的 mech 编号分属两套协议。 */
 #define ROBOT_X_ID                5u  /* 齿轮齿条伸缩 */
 #define ROBOT_Z_ID                6u  /* 同步带升降 */
 #if !((ROBOT_Z_ID == 5 && ROBOT_X_ID == 6) || (ROBOT_Z_ID == 6 && ROBOT_X_ID == 5))

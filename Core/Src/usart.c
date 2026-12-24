@@ -1,9 +1,9 @@
 #include "usart.h"
 #include "zdt_stepper.h"
 
-UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 UART_HandleTypeDef huart3;
+UART_HandleTypeDef huart4;
 
 static void InitPort(UART_HandleTypeDef *uart, USART_TypeDef *instance, uint32_t baud)
 {
@@ -17,7 +17,7 @@ static void InitPort(UART_HandleTypeDef *uart, USART_TypeDef *instance, uint32_t
     uart->Init.OverSampling = UART_OVERSAMPLING_16;
 
     HAL_StatusTypeDef status = HAL_UART_Init(uart);
-    if (instance == USART1)
+    if (instance == UART4)
     {
         zdt_dbg_uart_init_status = status;
     }
@@ -27,9 +27,9 @@ static void InitPort(UART_HandleTypeDef *uart, USART_TypeDef *instance, uint32_t
     }
 }
 
-void MX_USART1_UART_Init(void)
+void MX_UART4_Init(void)
 {
-    InitPort(&huart1, USART1, 115200u);  /* PA9/PA10: ZDT */
+    InitPort(&huart4, UART4, 115200u);   /* PC10/PC11: ZDT */
 }
 
 void MX_USART2_UART_Init(void)
@@ -47,14 +47,14 @@ void HAL_UART_MspInit(UART_HandleTypeDef *handle)
     GPIO_TypeDef *port;
     uint16_t tx, rx;
     IRQn_Type irq;
-    if (handle->Instance == USART1)
+    if (handle->Instance == UART4)
     {
-        __HAL_RCC_USART1_CLK_ENABLE();
-        __HAL_RCC_GPIOA_CLK_ENABLE();
-        port = GPIOA;
-        tx = GPIO_PIN_9;
-        rx = GPIO_PIN_10;
-        irq = USART1_IRQn;
+        __HAL_RCC_UART4_CLK_ENABLE();
+        __HAL_RCC_GPIOC_CLK_ENABLE();
+        port = GPIOC;
+        tx = GPIO_PIN_10;
+        rx = GPIO_PIN_11;
+        irq = UART4_IRQn;
     }
     else if (handle->Instance == USART2)
     {
@@ -88,8 +88,8 @@ void HAL_UART_MspInit(UART_HandleTypeDef *handle)
     gpio.Mode = GPIO_MODE_INPUT;
 #else
     gpio.Pin = tx | rx;
-    /* USART1/2/3 在 F407 上均使用 AF7。 */
-    gpio.Alternate = GPIO_AF7_USART1;
+    /* F407 上 USART2/3 使用 AF7，UART4 使用 AF8。 */
+    gpio.Alternate = handle->Instance == UART4 ? GPIO_AF8_UART4 : GPIO_AF7_USART1;
 #endif
     gpio.Pull = GPIO_PULLUP;
     HAL_GPIO_Init(port, &gpio);

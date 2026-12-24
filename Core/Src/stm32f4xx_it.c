@@ -200,11 +200,6 @@ void SysTick_Handler(void)
 /* please refer to the startup file (startup_stm32f407xx.s).                  */
 /******************************************************************************/
 
-void USART1_IRQHandler(void)
-{
-  HAL_UART_IRQHandler(&huart1);
-}
-
 void USART2_IRQHandler(void)
 {
   HAL_UART_IRQHandler(&huart2);
@@ -213,6 +208,11 @@ void USART2_IRQHandler(void)
 void USART3_IRQHandler(void)
 {
   HAL_UART_IRQHandler(&huart3);
+}
+
+void UART4_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&huart4);
 }
 
 void DMA2_Stream3_IRQHandler(void)

@@ -38,7 +38,7 @@ void RobotUart_Init(void)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
 {
     if (uart->ErrorCode != HAL_UART_ERROR_NONE) return;
-    if (uart == &huart1)
+    if (uart == &huart4)
     {
         ZDT_ReceiveByte();
         return;
@@ -61,7 +61,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart)
 {
-    if (uart == &huart1)
+    if (uart == &huart4)
     {
         ZDT_ReceiveError();
         return;

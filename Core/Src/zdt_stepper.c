@@ -56,7 +56,7 @@ static void zdt_dbg_record_command(uint32_t command,
 static HAL_StatusTypeDef WriteFrame(uint32_t command, uint8_t *frame, uint8_t length)
 {
     /* 最长帧 13 字节，115200 下约 1.13 ms。只等本地发送，不在这里等驱动器。 */
-    HAL_StatusTypeDef status = HAL_UART_Transmit(&huart1, frame, length, 4u);
+    HAL_StatusTypeDef status = HAL_UART_Transmit(&huart4, frame, length, 4u);
     zdt_dbg_uart_tx_count++;
     if (status != HAL_OK)
     {
@@ -69,7 +69,7 @@ static HAL_StatusTypeDef WriteFrame(uint32_t command, uint8_t *frame, uint8_t le
 static HAL_StatusTypeDef ZDT_Transmit(uint32_t command, uint8_t *frame, uint8_t length)
 {
     HAL_Delay(ZDT_FRAME_GAP_MS);
-    __HAL_UART_CLEAR_OREFLAG(&huart1);
+    __HAL_UART_CLEAR_OREFLAG(&huart4);
     return WriteFrame(command, frame, length);
 }
 
@@ -112,13 +112,13 @@ void ZDT_ReceiveByte(void)
             return;
         }
     }
-    if (HAL_UART_Receive_IT(&huart1, &bus.byte, 1u) != HAL_OK) bus.rxError = true;
+    if (HAL_UART_Receive_IT(&huart4, &bus.byte, 1u) != HAL_OK) bus.rxError = true;
 }
 
 static void AbortReceive(void)
 {
     bus.pending = false;
-    HAL_UART_AbortReceive(&huart1);
+    HAL_UART_AbortReceive(&huart4);
     bus.lastMs = HAL_GetTick();
 }
 
@@ -129,7 +129,7 @@ static HAL_StatusTypeDef PollExchange(uint32_t command, uint8_t *frame, uint8_t 
     if (!bus.pending)
     {
         if (elapsed < ZDT_FRAME_GAP_MS) return HAL_BUSY;
-        __HAL_UART_CLEAR_OREFLAG(&huart1);
+        __HAL_UART_CLEAR_OREFLAG(&huart4);
         bus.address = frame[0];
         bus.function = frame[1];
         bus.length = replyLength;
@@ -137,7 +137,7 @@ static HAL_StatusTypeDef PollExchange(uint32_t command, uint8_t *frame, uint8_t 
         bus.complete = false;
         bus.rxError = false;
         bus.pending = true;
-        if (HAL_UART_Receive_IT(&huart1, &bus.byte, 1u) != HAL_OK)
+        if (HAL_UART_Receive_IT(&huart4, &bus.byte, 1u) != HAL_OK)
         {
             AbortReceive();
             return HAL_ERROR;
@@ -164,7 +164,7 @@ static HAL_StatusTypeDef PollExchange(uint32_t command, uint8_t *frame, uint8_t 
     bus.lastMs = HAL_GetTick();
     if (bus.rxError || !bus.complete)
     {
-        HAL_UART_AbortReceive(&huart1);
+        HAL_UART_AbortReceive(&huart4);
         return bus.rxError ? HAL_ERROR : HAL_TIMEOUT;
     }
     memcpy(reply, bus.reply, replyLength);
@@ -185,7 +185,7 @@ static HAL_StatusTypeDef ZDT_Request(uint32_t command, uint8_t *frame, uint8_t l
         status = ZDT_Transmit(command, frame, length);
         if (status == HAL_OK)
         {
-            status = HAL_UART_Receive(&huart1, reply, replyLength, ZDT_UART_TIMEOUT_MS);
+            status = HAL_UART_Receive(&huart4, reply, replyLength, ZDT_UART_TIMEOUT_MS);
         }
     }
     bool read = command == ZDT_DBG_CMD_READ_FLAGS || command == ZDT_DBG_CMD_READ_POSITION ||
@@ -292,7 +292,7 @@ HAL_StatusTypeDef ZDT_Stepper_Stop(uint8_t address)
     /* 已满足帧间距时，急停直接发出。 */
     uint32_t elapsed = HAL_GetTick() - zdt_dbg_last_command_ms;
     if (elapsed < ZDT_FRAME_GAP_MS) HAL_Delay(ZDT_FRAME_GAP_MS - elapsed);
-    __HAL_UART_CLEAR_OREFLAG(&huart1);
+    __HAL_UART_CLEAR_OREFLAG(&huart4);
     HAL_StatusTypeDef status = WriteFrame(ZDT_DBG_CMD_STOP, command, sizeof(command));
     bus.lastMs = HAL_GetTick();
     zdt_dbg_stop_status = status;
@@ -372,7 +372,7 @@ HAL_StatusTypeDef ZDT_PollSync(void)
 {
     if (HAL_GetTick() - bus.lastMs < ZDT_FRAME_GAP_MS) return HAL_BUSY;
     uint8_t frame[] = {0u, 0xFFu, 0x66u, ZDT_CHECKSUM};
-    __HAL_UART_CLEAR_OREFLAG(&huart1);
+    __HAL_UART_CLEAR_OREFLAG(&huart4);
     HAL_StatusTypeDef status = WriteFrame(ZDT_DBG_CMD_SYNC, frame, sizeof(frame));
     bus.lastMs = HAL_GetTick();
     return status;

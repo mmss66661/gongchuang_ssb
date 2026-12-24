@@ -73,7 +73,7 @@ HAL_StatusTypeDef ZDT_Stepper_ReadFlags(uint8_t address, uint8_t *flags);
 HAL_StatusTypeDef ZDT_Stepper_ReadPosition(uint8_t address, int64_t *counts);
 
 /* 主循环专用，单总线只允许一笔在途。HAL_BUSY 时下次用同样参数重入。
- * 回复由 USART1 中断接收。Stop 会取消在途查询。 */
+ * 回复由 UART4 中断接收。Stop 会取消在途查询。 */
 HAL_StatusTypeDef ZDT_PollFlags(uint8_t address, uint8_t *flags);
 HAL_StatusTypeDef ZDT_PollEnable(uint8_t address);
 HAL_StatusTypeDef ZDT_PollJog(uint8_t address, uint8_t direction, uint16_t pulses);

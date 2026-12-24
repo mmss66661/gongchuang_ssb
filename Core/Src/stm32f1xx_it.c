@@ -7,11 +7,6 @@ void SysTick_Handler(void)
     HAL_IncTick();
 }
 
-void USART1_IRQHandler(void)
-{
-    HAL_UART_IRQHandler(&huart1);
-}
-
 void USART2_IRQHandler(void)
 {
     HAL_UART_IRQHandler(&huart2);
@@ -20,6 +15,11 @@ void USART2_IRQHandler(void)
 void USART3_IRQHandler(void)
 {
     HAL_UART_IRQHandler(&huart3);
+}
+
+void UART4_IRQHandler(void)
+{
+    HAL_UART_IRQHandler(&huart4);
 }
 
 void DMA1_Channel3_IRQHandler(void)

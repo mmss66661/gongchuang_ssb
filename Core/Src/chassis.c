@@ -10,7 +10,10 @@
 #define CHASSIS_PROBE_INTERVAL_MS   100u
 #define CHASSIS_MOVE_TIMEOUT_MS     3500u
 #define CHASSIS_POLL_INTERVAL_MS    20u
-#define CHASSIS_TRAVEL_TOL_COUNTS   3072u
+/* 到位判据只按位置反馈核对，不再依赖 AT_TARGET 标志。容差 512 计数
+ * （约 1.9 mm 轮缘）保证 move_done/turn 下发时轮子已基本停稳，避免上位机
+ * 在剩余行程里测量位姿、或下一条相对指令打断尚未走完的行程。 */
+#define CHASSIS_TRAVEL_TOL_COUNTS   512u
 
 typedef struct
 {

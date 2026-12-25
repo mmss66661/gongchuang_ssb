@@ -460,6 +460,21 @@ bool ZDT_MonitorPoll(bool allowCadReference)
     static unsigned slot;
     const unsigned slots = sizeof(cycle) / sizeof(cycle[0]);
     uint32_t now = HAL_GetTick();
+    /* 上电先解除一次驱动器锁存的堵转保护：断电后 Z 可能停在机械底限位，
+     * 保护标志会阻止自动配对和后续动作。只在上电后执行一次。 */
+    static uint8_t clearAxis = ROBOT_X_ID;
+    if (clearAxis)
+    {
+        if (bus.pending || bus.retryRead || now - lastMs < ZDT_MONITOR_PERIOD_MS ||
+            now - bus.lastMs < ZDT_FRAME_GAP_MS) return false;
+        uint8_t clear[4] = {clearAxis, 0x0Eu, 0x52u, ZDT_CHECKSUM};
+        __HAL_UART_CLEAR_OREFLAG(&huart4);
+        WriteFrame(ZDT_DBG_CMD_CLEAR_STALL, clear, sizeof(clear));
+        bus.lastMs = HAL_GetTick();
+        lastMs = bus.lastMs;
+        clearAxis = clearAxis == ROBOT_X_ID ? ROBOT_Z_ID : 0u;
+        return false;
+    }
     bool start = !monitoring;
     if (start)
     {

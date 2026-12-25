@@ -193,14 +193,21 @@ static void CheckLimits(void)
     assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)>0);
     assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)==0);
     assert(ArmRemainingPulses(ROBOT_X_ID,ARM_X_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CW)>0);
-    /* 上电停靠允许落在软下限下方一个余量内。 */
-    assert(ArmPositionAllowed(ROBOT_Z_ID,ARM_Z_MIN_POS-ARM_LIMIT_MARGIN,0));
-    assert(!ArmPositionAllowed(ROBOT_Z_ID,ARM_Z_MIN_POS-ARM_LIMIT_MARGIN-1,0));
-    /* Z 上电配对按 0x36 零点选离底部最近的圈次。 */
+    /* 上电停靠允许落在软下限下方：X 用小余量，Z 断电会落到机械底限位。 */
+    assert(ArmPositionAllowed(ROBOT_X_ID,ARM_X_MIN_POS-ARM_LIMIT_MARGIN,0));
+    assert(!ArmPositionAllowed(ROBOT_X_ID,ARM_X_MIN_POS-ARM_LIMIT_MARGIN-1,0));
+    assert(ArmPositionAllowed(ROBOT_Z_ID,ARM_Z_MIN_POS-ARM_Z_PARK_MARGIN,0));
+    assert(!ArmPositionAllowed(ROBOT_Z_ID,ARM_Z_MIN_POS-ARM_Z_PARK_MARGIN-1,0));
+    /* Z 上电配对按 0x36 零点选离底部最近的圈次，含机械底限位停靠。 */
     assert(ArmCadPosition(ROBOT_Z_ID,31457,7,&position) && position==31457);
     assert(ArmCadPosition(ROBOT_Z_ID,31738,288,&position) && position==31738);
+    assert(ArmCadPosition(ROBOT_Z_ID,29545,-1905,&position) && position==29545);
+    /* 驱动器重新上电后 0x36 零点变化，底限位停靠的圈次仍应选第一段。 */
+    assert(ArmCadPosition(ROBOT_Z_ID,29553,-571,&position) && position==29553);
     assert(ArmCadPosition(ROBOT_Z_ID,62585,96671,&position) && position==128121);
     assert(ArmCadPosition(ROBOT_Z_ID,9600,109222,&position) && position==140672);
+    ArmEncoder_SetReference(ROBOT_Z_ID,31450);
+    assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,-1905,29545));
     assert(!ArmEncoder_Pulses(ROBOT_Z_ID,0,&pulses));
     ArmEncoder_SetReference(ROBOT_Z_ID,64000);
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,1536,65536));

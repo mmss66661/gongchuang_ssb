@@ -56,6 +56,10 @@ extern ArmAxis lift, reach;
 #define ARM_X_MAX_POS          (65536 + ARM_X_RETRACT_PHASE)     /* 112443 */
 /* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
 #define ARM_LIMIT_MARGIN         512
+/* 上电停靠校验：Z 轴断电后会落到机械底限位，实测展开位置约 29545，
+ * 比 ARM_Z_MIN_POS 低约 1955 计数（≈2.39 mm）。只在核对当前停靠位置时
+ * 允许这段余量，运动目标仍按 ARM_LIMIT_MARGIN 限制。 */
+#define ARM_Z_PARK_MARGIN       2560
 
 /* 实测三槽共用放料/归位点：X=38057（初始段）、Z=62585（中间段）、达妙=-118.2°。
  * 实测地面 60 mm 物料抓持点：Z=33375（第一段）。 */

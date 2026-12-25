@@ -429,7 +429,12 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
             float motorMm = Kin_AxisMm(scale, arm.axisCounts, ZDT_POSITION_COUNTS_PER_REV);
             float measured = ArmMeasuredCoordinate(axis->address, motorMm);
 #if ARM_ENABLE_SOFT_LIMITS
-            if (!InRange(measured, axis->minMm - ARM_AXIS_TOL_MM, axis->maxMm + ARM_AXIS_TOL_MM))
+            float lowerMm = axis->minMm - ARM_AXIS_TOL_MM;
+            /* Z 上电可能停在机械底限位，停靠区比运动软下限额外低 ARM_Z_PARK_MARGIN。 */
+            if (axis->address == ROBOT_Z_ID)
+                lowerMm -= fabsf(axis->mmPerRev) *
+                           (ARM_Z_PARK_MARGIN + ARM_LIMIT_MARGIN) / ZDT_POSITION_COUNTS_PER_REV;
+            if (!InRange(measured, lowerMm, axis->maxMm + ARM_AXIS_TOL_MM))
                 return Fail(reason, "axis_out_of_range");
 #endif
             /* 仅最终拍照姿态使用 64 计数精度；抬升/收臂等中间步骤沿用 0.5 mm。 */

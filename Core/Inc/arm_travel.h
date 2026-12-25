@@ -55,13 +55,19 @@ static inline int ArmTravelDirection(uint8_t id)
     return 0;
 }
 
+/* 当前停靠位置的软下限余量：Z 轴断电会落到机械底限位，需要更大停靠余量。 */
+static inline int32_t ArmParkMargin(uint8_t id)
+{
+    return id == ROBOT_Z_ID ? ARM_Z_PARK_MARGIN : ARM_LIMIT_MARGIN;
+}
+
 static inline bool ArmPositionAllowed(uint8_t id, int64_t position, int32_t margin)
 {
     int32_t lower = ArmTravelMin(id);
     if (!lower) return false;
 #if ARM_ENABLE_SOFT_LIMITS
     /* 当前停靠位置可在软下限下方留一个余量，运动目标仍按完整余量限制。 */
-    if (margin == 0 && position >= (int64_t)lower - ARM_LIMIT_MARGIN)
+    if (margin == 0 && position >= (int64_t)lower - ArmParkMargin(id))
         return position <= ArmTravelMax(id);
     return position >= lower + margin && position <= ArmTravelMax(id) - margin;
 #else
@@ -107,7 +113,7 @@ static inline bool ArmCadPosition(uint8_t id, int32_t phase, int64_t counts, int
     if (phase < 0 || phase >= (int32_t)ZDT_POSITION_COUNTS_PER_REV) return false;
     int64_t zero = ((int64_t)phase - counts) % ZDT_POSITION_COUNTS_PER_REV;
     if (zero < 0) zero += ZDT_POSITION_COUNTS_PER_REV;
-    int64_t lower = (int64_t)ARM_Z_MIN_POS - ARM_LIMIT_MARGIN;
+    int64_t lower = (int64_t)ARM_Z_MIN_POS - ArmParkMargin(ROBOT_Z_ID);
     int64_t upper = ArmTravelMax(id);
     int64_t chosen = 0;
     bool found = false;

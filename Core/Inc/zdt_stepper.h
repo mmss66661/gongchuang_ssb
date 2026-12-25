@@ -34,6 +34,7 @@ ZDT_Feedback ZDT_GetFeedback(uint8_t address);
 #define ZDT_DBG_CMD_READ_FLAGS          6u
 #define ZDT_DBG_CMD_READ_POSITION       7u
 #define ZDT_DBG_CMD_READ_ENCODER        8u
+#define ZDT_DBG_CMD_CLEAR_STALL         9u
 
 extern volatile uint32_t zdt_dbg_uart_init_status;
 extern volatile uint32_t zdt_dbg_enable_status;

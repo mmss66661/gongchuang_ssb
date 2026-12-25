@@ -178,17 +178,22 @@ static void expect(const char *s){if(!strstr(tx,s)){fprintf(stderr,"missing %s i
 static void CheckLimits(void)
 {
     int32_t position, pulses;
-    /* 多圈展开：Z 31500..140672，X 27955..112443。 */
+    /* 多圈展开：Z 31500..137819（软上限收到 157.5 mm），X 27955..112443。 */
     assert(ArmPhasePosition(ROBOT_Z_ID,65535,&position) && position==131071);
     assert(ArmPhasePosition(ROBOT_Z_ID,0,&position) && position==131072);
-    assert(ArmPhasePosition(ROBOT_Z_ID,9600,&position) && position==140672);
+    assert(ArmPhasePosition(ROBOT_Z_ID,6747,&position) && position==137819);
+    /* 顶圈上限相位 6747 之后的相位属于中间圈（高度 78~80 mm 段），不能误判越界。 */
+    assert(ArmPhasePosition(ROBOT_Z_ID,6748,&position) && position==72284);
+    assert(ArmPhasePosition(ROBOT_Z_ID,9600,&position) && position==75136);
     assert(ArmPhasePosition(ROBOT_Z_ID,9601,&position) && position==75137);
     assert(ArmPhasePosition(ROBOT_Z_ID,31499,&position) && position==97035);
     assert(ArmPhasePosition(ROBOT_X_ID,46137,&position) && position==111673);
     assert(ArmPhasePosition(ROBOT_X_ID,46908,&position) && position==46908);
     assert(ArmPhasePosition(ROBOT_X_ID,64202,&position) && position==64202);
-    assert(!ArmPhaseTargetAllowed(ROBOT_Z_ID,9600));
-    assert(ArmPhaseTargetAllowed(ROBOT_Z_ID,8000));
+    assert(!ArmPhaseTargetAllowed(ROBOT_Z_ID,6747));
+    assert(ArmPhaseTargetAllowed(ROBOT_Z_ID,6748));
+    assert(ArmPhaseTargetAllowed(ROBOT_Z_ID,9600));
+    assert(ArmPhaseTargetAllowed(ROBOT_Z_ID,6000));
     assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CW)==0);
     assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MAX_POS-ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)>0);
     assert(ArmRemainingPulses(ROBOT_Z_ID,ARM_Z_MIN_POS+ARM_LIMIT_MARGIN,ZDT_MOTOR_DIR_CCW)==0);
@@ -209,7 +214,8 @@ static void CheckLimits(void)
     /* 驱动器重新上电后 0x36 零点变化，底限位停靠的圈次仍应选第一段。 */
     assert(ArmCadPosition(ROBOT_Z_ID,29553,-571,&position) && position==29553);
     assert(ArmCadPosition(ROBOT_Z_ID,62585,96671,&position) && position==128121);
-    assert(ArmCadPosition(ROBOT_Z_ID,9600,109222,&position) && position==140672);
+    assert(ArmCadPosition(ROBOT_Z_ID,6747,106150,&position) && position==137819);
+    assert(!ArmCadPosition(ROBOT_Z_ID,9600,109222,&position));
     /* 抬高姿态且 0x36 计数被清零时，同相位的 80 mm 低圈次远离底部，拒绝配对。 */
     assert(!ArmCadPosition(ROBOT_Z_ID,8217,0,&position));
     assert(!ArmCadPosition(ROBOT_Z_ID,8000,0,&position));
@@ -238,7 +244,7 @@ static void CheckManualJog(void)
     assert(Calibration_View()->page==CAL_LOW);
     /* 绑定多圈基准后，上行靠近上限余量只剩 19 计数，不能再点动。 */
     ArmEncoder_SetReference(ROBOT_Z_ID, 0);
-    phase[ROBOT_Z_ID]=ARM_Z_TOP_PHASE-ARM_LIMIT_MARGIN-19;
+    phase[ROBOT_Z_ID]=(ARM_Z_MAX_POS-65536*2)-ARM_LIMIT_MARGIN-19;
     counts[ROBOT_Z_ID]=(int64_t)ZDT_POSITION_COUNTS_PER_REV*2+phase[ROBOT_Z_ID];
     before=jog;
     tap(1,52);
@@ -296,7 +302,7 @@ static void CheckCadReferences(void)
     tap(64,9);poll(55);
     assert(Calibration_View()->page==CAL_DONE);
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,32019,66536));
-    assert(fabsf(lift.minMm-28.3394f)<.01f && fabsf(lift.maxMm-160.3560f)<.01f);
+    assert(fabsf(lift.minMm-28.3387f)<.01f && fabsf(lift.maxMm-156.8734f)<.01f);
     assert(jog==sentJog && servo==sentServo);
 #ifndef TEST_GEOMETRY
     assert(Operator_Calibrated());
@@ -476,8 +482,13 @@ static void CheckLookWithoutTeaching(void)
     dm.positionRad -= 6.283185307f;
     poll(12);
     unsigned parkedYaw = yawWrites;
+    /* stop 会松开达妙；已在拍照位时 look 也要重新使能并锁住拍照角，再调用直接通过。 */
+    send(LOOK,160);expect("\"ok\":true");
+    assert(yawWrites > parkedYaw && Operator_Holding());
+    unsigned heldJog = jog, heldLift = liftMoves;
     send(LOOK,2);expect("\"ok\":true");
-    assert(parkedYaw == yawWrites);
+    assert(jog == heldJog && liftMoves == heldLift && Operator_Holding());
+    send("{\"t\":\"stop\",\"mech\":5}\n",2);
     dm.positionRad += 0.2f;
     send(LOOK,2);
     assert(!*tx);
@@ -564,7 +575,7 @@ static void CheckAutoCadTransfer(void)
     send("{\"t\":\"actuate\",\"id\":110,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.5,\"y\":0,\"z\":0.115}}\n",2);
     expect("target_out_of_range");
     assert(liftMoves == before);
-    send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
+    send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":0.0,\"y\":-0.19,\"z\":0.115}}\n",250);
     expect("\"stage\":\"loaded\"");
     send("{\"t\":\"stop\",\"mech\":5}\n",2);
     /* 已完成的交接不触发 deck_reconcile；重复同一请求 id 才要求核对。 */
@@ -572,7 +583,7 @@ static void CheckAutoCadTransfer(void)
     expect("\"reconcile\":false");
     expect("\"count\":1");
     expect("\"last_id\":111");
-    send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
+    send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":0.0,\"y\":-0.19,\"z\":0.115}}\n",2);
     expect("deck_reconcile");
     send("{\"t\":\"ping\",\"id\":118}\n",1);
     expect("\"reconcile\":true");
@@ -582,15 +593,37 @@ static void CheckAutoCadTransfer(void)
     expect("\"ok\":true");
     send("{\"t\":\"ping\",\"id\":121}\n",1);
     expect("\"reconcile\":false");
-    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",250);
+    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":0.0,\"y\":-0.19,\"z\":0.115}}\n",250);
     expect("\"stage\":\"placed\"");
     unsigned afterPlace = servo;
     send("{\"t\":\"ping\",\"id\":122}\n",1);
     expect("\"count\":0");
     expect("\"last_id\":112");
-    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":-0.19,\"y\":0,\"z\":0.115}}\n",2);
+    send("{\"t\":\"actuate\",\"id\":112,\"mech\":5,\"code\":52,\"params\":{\"x\":0.0,\"y\":-0.19,\"z\":0.115}}\n",2);
     expect("deck_reconcile");
     assert(servo == afterPlace);
+}
+
+static void CheckYawSafeZone(void)
+{
+    send("{\"t\":\"stop\",\"id\":130,\"mech\":5,\"ack_last_id\":112}\n",2);
+    expect("\"ok\":true");
+    dm.state = 1;
+    dm.positionRad = 90.0f / 57.29577951f;
+    poll(12);
+    unsigned beforeLift = liftMoves;
+    /* 目标朝向反馈角 355.9° 落在元件区，必须直接拒绝且不启动运动。 */
+    send("{\"t\":\"actuate\",\"id\":131,\"mech\":5,\"code\":55,"
+         "\"params\":{\"x\":-0.19,\"y\":0.0,\"z\":0.155}}\n",4);
+    expect("target_out_of_range");
+    assert(liftMoves == beforeLift);
+    /* 蓝环（反馈约 50°）转料盘（反馈约 267°）不能经 0° 穿过元件区，
+     * 应选正向 +216° 的等效分支而不是 -143°。 */
+    send("{\"t\":\"actuate\",\"id\":132,\"mech\":5,\"code\":53,"
+         "\"params\":{\"x\":-0.1405,\"y\":-0.1906,\"z\":0.0}}\n",260);
+    expect("\"stage\":\"loaded\"");
+    assert(fabsf(dm.positionRad * 57.29577951f - 266.6704f) < 0.5f);
+    send("{\"t\":\"stop\",\"id\":133,\"mech\":5}\n",2);
 }
 #endif
 
@@ -672,6 +705,7 @@ int main(void){
 #ifndef TEST_GEOMETRY
     CheckLookWithoutTeaching();
     CheckAutoCadTransfer();
+    CheckYawSafeZone();
 #endif
     puts("PASS link, continuous jog, measured-position correction and fixed look without teaching");
 }

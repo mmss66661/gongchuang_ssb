@@ -36,9 +36,11 @@ HAL_StatusTypeDef ArmEncoder_Poll(uint8_t id)
     uint16_t phase;
     HAL_StatusTypeDef status = ZDT_PollEncoder(id, &phase);
     if (status == HAL_BUSY) return status;
-    sample->valid = status == HAL_OK;
-    if (sample->valid)
+    /* 偶发一次读失败保留上一帧有效相位，由 PHASE_STALE_MS 判过期，
+     * 避免总线干扰直接触发 axis_reference_lost。 */
+    if (status == HAL_OK)
     {
+        sample->valid = true;
         sample->phase = phase;
         sample->updatedMs = HAL_GetTick();
     }

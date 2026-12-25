@@ -42,18 +42,30 @@ extern ArmAxis lift, reach;
 #define ARM_LOOK_READY_MS    1200u
 #define ARM_YAW_TOL_DEG       1.0f
 
-/* 实测达妙避障高度：Z 高于顶段 8000（展开 139072，较放料位 128121 高 13.37 mm）后可大范围回转。 */
+/* 达妙反馈角（模 360°）的元件区禁入扇区：310°~360° 与 0°~15°。
+ * 该扇区是车上放元件的一侧，目标角与转动路径都必须避开，只允许在 (15°,310°)
+ * 内选择等效角；跨禁区时改从另一侧绕行。 */
+#define ARM_YAW_SAFE_MIN_DEG   15.0f
+#define ARM_YAW_SAFE_MAX_DEG   310.0f
+
+/* 避障回转高度：2026-12-26 实测 Z 高度 158 mm 能稳定到位，160 mm 会触发
+ * z_not_stationary 并偶发 6 号驱动器掉线清基准；软上限收到 157.5 mm（展开 137819），
+ * 避障高度收到 156.0 mm（展开 136592，比放料位 128121 高约 10.3 mm），
+ * 仍高于料盘放料位和环上 60 mm 物料。 */
 #define ARM_Z_BOTTOM_PHASE     31500
-#define ARM_Z_TOP_PHASE         9600
 #define ARM_X_RETRACT_PHASE    46907
 #define ARM_X_EXTEND_PHASE     27955
 /* 展开多圈坐标（1 圈 = 65536 计数）。
- * Z: 31500 -> 65535 -> 0 -> 65535 -> 0 -> 9600 (行程 109172 计数 ≈ 133.27 mm)
+ * Z: 31500 -> 65535 -> 0 -> 65535 -> 6747 (实际可用上限 137819 ≈ 高度 157.5 mm)
  * X: 46907 -> 0 -> 65535 -> 27955              (行程  84488 计数 ≈ 157.95 mm) */
 #define ARM_ENABLE_SOFT_LIMITS  1
 #define ARM_Z_MIN_POS          31500
-#define ARM_Z_MAX_POS          (65536 * 2 + ARM_Z_TOP_PHASE)     /* 140672 */
-#define ARM_Z_CLEAR_POS        (65536 * 2 + 8000)                /* 139072 */
+#define ARM_Z_MAX_POS          (65536 * 2 + 6747)                /* 137819 ≈ 157.5 mm */
+/* Z 顶圈相位阈值：与 ARM_Z_MAX_POS 的顶圈上限一致（137819 - 2*65536）。
+ * 若取值大于顶圈上限，中间圈 78~80 mm 高度段的相位会没有合法圈次，
+ * 抬升途中会被误判为 axis_out_of_range。 */
+#define ARM_Z_TOP_PHASE         (ARM_Z_MAX_POS - 65536 * 2)
+#define ARM_Z_CLEAR_POS        (65536 * 2 + 5520)                /* 136592 ≈ 156.0 mm */
 #define ARM_X_MIN_POS          ARM_X_EXTEND_PHASE                /*  27955 */
 #define ARM_X_MAX_POS          (65536 + ARM_X_RETRACT_PHASE)     /* 112443 */
 /* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
@@ -84,8 +96,9 @@ extern ArmAxis lift, reach;
 #define ARM_LOOK_Z_POS          (65536 + ARM_LOOK_Z_PHASE)       /*  99435 */
 #define ARM_LOOK_YAW_DEG        90.0f
 
-/* 避障高度与收臂半径。159.0 mm 对应实测地面基准上的顶段 8000（展开 139072，比放料位高 13.37 mm）。 */
-#define ARM_CLEAR_Z_MM       159.0f
+/* 避障高度与收臂半径。156.0 mm 对应展开 136592，比放料位高约 10.3 mm；
+ * 原 159.0 mm 已贴近 Z 轴实际最高点（约 158~159 mm），抬升时会到不了位或掉驱动器基准。 */
+#define ARM_CLEAR_Z_MM       156.0f
 #define ARM_PARK_RADIUS_MM   181.0f
 #define ARM_GRIP_OFFSET_MM   GEO_CAD_GRIP_ABOVE_BASE_MM
 #define ARM_AXIS_TOL_MM      0.5f

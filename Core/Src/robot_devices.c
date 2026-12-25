@@ -78,6 +78,66 @@ static bool InRange(float value, float min, float max)
     return isfinite(value) && value >= min && value <= max;
 }
 
+static float YawFeedbackDegMod(float deg)
+{
+    float a = fmodf(deg, 360.0f);
+    return a < 0.0f ? a + 360.0f : a;
+}
+
+/* 达妙反馈角模 360° 不能落在元件区 (310°,360°)∪[0°,15°]（即只允许 15°~310° 开区间）。 */
+static bool YawForbidden(float feedbackDeg)
+{
+    float a = YawFeedbackDegMod(feedbackDeg);
+    return !(a > ARM_YAW_SAFE_MIN_DEG && a < ARM_YAW_SAFE_MAX_DEG);
+}
+
+/* 电机从 fromDeg 线性转到 toDeg 的路径是否穿过元件区。当前角已在元件区时
+ * 只要求目标安全，允许朝外退出。 */
+static bool YawPathBlocked(float fromDeg, float toDeg)
+{
+    if (YawForbidden(toDeg)) return true;
+    if (YawForbidden(fromDeg)) return false;
+    float lo = fminf(fromDeg, toDeg);
+    float hi = fmaxf(fromDeg, toDeg);
+    if (hi - lo >= 360.0f) return true;
+    int first = (int)floorf(lo / 360.0f) - 1;
+    int last = (int)ceilf(hi / 360.0f) + 1;
+    for (int k = first; k <= last; ++k)
+    {
+        float lower = 360.0f * (float)k + ARM_YAW_SAFE_MAX_DEG;          /* 310°+360k */
+        float upper = 360.0f * (float)(k + 1) + ARM_YAW_SAFE_MIN_DEG;    /* 375°+360k */
+        if (hi >= lower && lo <= upper) return true;
+    }
+    return false;
+}
+
+/* 在达妙 PMAX 范围 [loDeg, hiDeg] 内枚举与 angleDeg 相差 360° 的等效角，
+ * 过滤落在元件区的目标与穿过元件区的路径，选离 previousDeg 最近的等价角。 */
+static bool ChooseYawBranch(float angleDeg, float previousDeg, float loDeg,
+                            float hiDeg, float *chosenDeg)
+{
+    if (!chosenDeg || !isfinite(angleDeg) || !isfinite(previousDeg) ||
+        !isfinite(loDeg) || !isfinite(hiDeg) || loDeg > hiDeg) return false;
+    int first = (int)ceilf((loDeg - angleDeg) / 360.0f);
+    int last = (int)floorf((hiDeg - angleDeg) / 360.0f);
+    bool found = false;
+    float best = 0.0f, bestDistance = 0.0f;
+    for (int k = first; k <= last; ++k)
+    {
+        float candidate = angleDeg + 360.0f * (float)k;
+        if (YawPathBlocked(previousDeg, candidate)) continue;
+        float distance = fabsf(candidate - previousDeg);
+        if (!found || distance < bestDistance)
+        {
+            found = true;
+            best = candidate;
+            bestDistance = distance;
+        }
+    }
+    if (found) *chosenDeg = best;
+    return found;
+}
+
 static bool AxisCalibrated(const ArmAxis *axis)
 {
     return isfinite(axis->mmPerRev) && axis->mmPerRev * ArmTravelDirection(axis->address) > 0 &&
@@ -235,6 +295,7 @@ static const char *PreparePlane(const Transfer *job)
     if (!NearArmPhase(ROBOT_Z_ID, current.z, target.z, ARM_POINT_TOL))
         return "z_hold_mismatch";
     if (!ArmPhaseTargetAllowed(ROBOT_X_ID, target.x) ||
+        YawPathBlocked(startYaw, target.yawDeg) ||
         !InRange(target.yawDeg, startYaw - PLANE_YAW_SPAN_DEG, startYaw + PLANE_YAW_SPAN_DEG) ||
         fabsf(target.yawDeg * DEG_TO_RAD) > DM_Read().maxRad)
         return "plane_out_of_range";
@@ -266,13 +327,17 @@ static bool Solve(ArmPoint point, ArmPose *pose, float previousDeg, float maxRad
     KinJoints q;
     if (!Kin_ArmInverse((KinPoint){point.xMm, point.yMm, point.baseZmm},
                         GEO_TIP_SIDE_MM, tool ? 0.0f : ARM_GRIP_OFFSET_MM, &q)) return false;
-    /* 机构可整圈回转。从驱动器 PMAX 内选离当前位置最近的等效角。 */
-    float a = (-maxRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
-    float b = ( maxRad * RAD_TO_DEG - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
-    if (!Kin_AngleBranch(q.yawDeg, previousDeg, fminf(a,b), fmaxf(a,b), &pose->yawDeg)) return false;
+    /* 机构可整圈回转。从驱动器 PMAX 内选等效角，目标与路径都要避开元件区。 */
+    float limitDeg = maxRad * RAD_TO_DEG;
+    float feedbackDeg = ARM_YAW_ZERO_DEG + q.yawDeg * ARM_YAW_RATIO;
+    float previousFeedback = ARM_YAW_ZERO_DEG + previousDeg * ARM_YAW_RATIO;
+    float chosen;
+    if (!ChooseYawBranch(feedbackDeg, previousFeedback, -limitDeg, limitDeg, &chosen))
+        return false;
+    pose->yawDeg = (chosen - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
     pose->radiusMm = hypotf(point.xMm, point.yMm);
     pose->heightMm = q.heightMm;
-    pose->motorRad = (ARM_YAW_ZERO_DEG + pose->yawDeg * ARM_YAW_RATIO) * DEG_TO_RAD;
+    pose->motorRad = chosen * DEG_TO_RAD;
     return pose->radiusMm > 0 &&
 #if ARM_ENABLE_SOFT_LIMITS
            InRange(pose->radiusMm, reach.minMm, reach.maxMm) &&
@@ -621,6 +686,12 @@ const char *Operator_Service(void)
 
 static HAL_StatusTypeDef TurnTo(float target, const char **reason)
 {
+    DmFeedback feedback = DM_Read();
+    if (!isfinite(target) || YawForbidden(target * RAD_TO_DEG))
+        return Fail(reason, "yaw_forbidden");
+    if (feedback.angleValid &&
+        YawPathBlocked(feedback.positionRad * RAD_TO_DEG, target * RAD_TO_DEG))
+        return Fail(reason, "yaw_forbidden");
     if (!arm.plane && ArmEncoder_HasReference(ROBOT_Z_ID))
     {
         DmFeedback current = DM_Read();
@@ -797,10 +868,9 @@ static HAL_StatusTypeDef PrepareObservation(const char **reason)
         return HAL_BUSY;
     }
 
-    observation.waiting = false;
     if (!observation.valid)
     {
-        /* 始终使用实测固定的拍照位（X=44626 第一段、Z=58475 第一段、达妙=+90°）。 */
+        /* 始终使用实测固定的拍照位（X=44626 第一段、Z=33899 第二段、达妙=+90°）。 */
         observation.pose = (CameraPose){
             .x = ARM_LOOK_X_PHASE,
             .z = ARM_LOOK_Z_PHASE,
@@ -808,11 +878,33 @@ static HAL_StatusTypeDef PrepareObservation(const char **reason)
         };
         observation.valid = true;
     }
-    if (AtObservation(current)) return HAL_OK;
-
     DmFeedback dm = DM_Read();
     float limit = dm.maxRad * RAD_TO_DEG;
     float target;
+    if (AtObservation(current))
+    {
+        /* 已在拍照位：达妙仍在保持时直接通过；若 stop 后已松轴，重新使能并按拍照角锁住，
+         * 避免底盘移动或拍照期间机械臂漂移。 */
+        if (!dm.angleValid || !dm.positionMode || !(dm.maxRad > 0))
+            return Fail(reason, "yaw_feedback");
+        if (!ChooseYawBranch(observation.pose.yawDeg, current.yawDeg, -limit, limit, &target))
+            return Fail(reason, "look_out_of_range");
+        if (arm.holding && arm.yawEnabled && dm.state == 1 &&
+            fabsf(dm.positionRad - target * DEG_TO_RAD) <= ARM_YAW_TOL_DEG * DEG_TO_RAD)
+        {
+            observation.waiting = false;
+            return HAL_OK;
+        }
+        HAL_StatusTypeDef status = TurnTo(target * DEG_TO_RAD, reason);
+        if (status != HAL_OK) return status;
+        arm.dest.motorRad = target * DEG_TO_RAD;
+        arm.active = false;
+        arm.holding = true;
+        observation.waiting = false;
+        return HAL_OK;
+    }
+    observation.waiting = false;
+
     /* 直接按展开绝对坐标换算拍照位目标，避免超过一圈后单圈值混叠。 */
     if (!ArmEncoder_CoordinateAt(&reach, ARM_LOOK_X_POS, &arm.dest.radiusMm) ||
         !ArmEncoder_CoordinateAt(&lift, ARM_LOOK_Z_POS, &arm.dest.heightMm) ||
@@ -820,7 +912,7 @@ static HAL_StatusTypeDef PrepareObservation(const char **reason)
         !AxisPulses(&reach, ARM_PARK_RADIUS_MM, NULL) ||
         !AxisPulses(&reach, arm.dest.radiusMm, NULL) ||
         !AxisPulses(&lift, arm.dest.heightMm, NULL) ||
-        !Kin_AngleBranch(observation.pose.yawDeg, current.yawDeg, -limit, limit, &target))
+        !ChooseYawBranch(observation.pose.yawDeg, current.yawDeg, -limit, limit, &target))
         return Fail(reason, "look_out_of_range");
     arm.dest.motorRad = target * DEG_TO_RAD;
     observation.returning = true;

@@ -178,6 +178,7 @@ static HAL_StatusTypeDef PollExchange(uint32_t command, uint8_t *frame, uint8_t 
 static HAL_StatusTypeDef ZDT_Request(uint32_t command, uint8_t *frame, uint8_t length,
                                     uint8_t *reply, uint8_t replyLength, bool poll)
 {
+    static uint8_t retries;
     HAL_StatusTypeDef status;
     if (poll)
     {
@@ -211,12 +212,18 @@ static HAL_StatusTypeDef ZDT_Request(uint32_t command, uint8_t *frame, uint8_t l
         }
         if (!valid) status = HAL_ERROR;
     }
-    /* 只重试幂等查询。点动和使能不得因缺少确认而重复发送。 */
-    if (poll && read && status != HAL_OK && !bus.retryRead)
+    /* 只重试幂等查询。点动和使能不得因缺少确认而重复发送。
+     * 总线偶发坏帧时最多重试 2 次（共 3 次尝试），避免一次干扰就报 axis_uart。 */
+    if (poll && read && status != HAL_OK)
     {
-        bus.retryRead = true;
-        return HAL_BUSY;
+        if (retries < 2u)
+        {
+            ++retries;
+            bus.retryRead = true;
+            return HAL_BUSY;
+        }
     }
+    retries = 0;
     bus.retryRead = false;
     for (uint8_t index = 0; index < 8u; ++index)
     {
@@ -442,11 +449,22 @@ static HAL_StatusTypeDef ReadFlags(uint8_t address, uint8_t *flags, bool poll)
                                            reply, 4u, poll);
     if (status != HAL_BUSY && address >= 1 && address <= ZDT_MOTOR_COUNT)
     {
+        static uint8_t failures[ZDT_MOTOR_COUNT];
         ZDT_Feedback *motor = &feedback[address - 1u];
         motor->queried = true;
-        motor->online = status == HAL_OK;
+        if (status == HAL_OK)
+        {
+            failures[address - 1u] = 0;
+            motor->online = true;
+            motor->flags = reply[2];
+        }
+        else if (++failures[address - 1u] >= 3u)
+        {
+            motor->online = false;
+            motor->flags = 0;
+        }
+        /* 偶发一次坏帧不立刻判掉线，否则 CheckReference 会清掉整套机械臂基准。 */
         motor->updatedMs = HAL_GetTick();
-        motor->flags = motor->online ? reply[2] : 0;
     }
     if (status == HAL_OK)
     {

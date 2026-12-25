@@ -20,6 +20,9 @@ void HAL_Delay(uint32_t ms);
 #define ARM_GRIP_OFFSET_MM 12.f
 #define ARM_CLEAR_Z_MM 86.f
 #define ARM_PARK_RADIUS_MM 130.f
+/* 测试虚拟标定（160/80 mm 每圈、offset 33300）下 86 mm 对应的绝对位置。 */
+#undef ARM_Z_CLEAR_POS
+#define ARM_Z_CLEAR_POS (33300 + 86 * 65536 / 160)
 #define trayPoint ((ArmPoint){165,32,55})
 #endif
 #endif

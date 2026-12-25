@@ -14,6 +14,9 @@
  * （约 1.9 mm 轮缘）保证 move_done/turn 下发时轮子已基本停稳，避免上位机
  * 在剩余行程里测量位姿、或下一条相对指令打断尚未走完的行程。 */
 #define CHASSIS_TRAVEL_TOL_COUNTS   512u
+/* 四轮都进容差后再等一小段，确认轮子已停稳才回报完成；否则上位机紧接着
+ * 下发的相对指令会在轮子仍在收尾时读起点，导致本段行程对不上而超时。 */
+#define CHASSIS_SETTLE_MS           300u
 
 typedef struct
 {
@@ -278,6 +281,7 @@ static struct
     uint8_t direction[WHEEL_COUNT];
     uint16_t rpm[WHEEL_COUNT];
     uint8_t reached;
+    bool settling;
     bool turning;
     float targetDeg;
     float speedDps;
@@ -310,6 +314,7 @@ static const char *Plan(float forwardMm, float leftMm, float angleDeg)
     drive.stallRetries = 0u;
     drive.stallResume = false;
     drive.stallClearMs = 0u;
+    drive.settling = false;
     if (forwardMm == 0 && leftMm == 0 && angleDeg == 0)
     {
         drive.phase = COMPLETE;
@@ -504,16 +509,25 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
                 drive.reached |= 1u << i;
                 if (drive.reached == (1u << WHEEL_COUNT) - 1u)
                 {
-                    haveOdometry = Kin_FromCounts(drive.delta, ZDT_POSITION_COUNTS_PER_REV, &lastMotion)
-                                   && Kin_Integrate(&integrated, lastMotion);
-                    drive.phase = drive.turning ? SETTLE : COMPLETE;
-                    drive.lastYawMs = imu.yawMs;
-                    drive.settledMs = now;
+                    if (!drive.settling)
+                    {
+                        drive.settling = true;
+                        drive.settledMs = now;
+                    }
+                    else if (now - drive.settledMs >= CHASSIS_SETTLE_MS)
+                    {
+                        haveOdometry = Kin_FromCounts(drive.delta, ZDT_POSITION_COUNTS_PER_REV, &lastMotion)
+                                       && Kin_Integrate(&integrated, lastMotion);
+                        drive.phase = drive.turning ? SETTLE : COMPLETE;
+                        drive.lastYawMs = imu.yawMs;
+                        drive.settledMs = now;
+                    }
                 }
             }
             else
             {
                 drive.reached &= ~(1u << i);
+                drive.settling = false;
             }
             break;
         case STALL_CLEAR:

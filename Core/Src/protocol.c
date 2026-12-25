@@ -5,13 +5,13 @@
 #include <string.h>
 
 static const char *const types[] = {
-    "", "ping", "stop", "move", "turn", "actuate", "display"
+    "", "ping", "stop", "move", "turn", "actuate", "display", "motor"
 };
 
 const char *Protocol_Event(Command type)
 {
     static const char *const kinds[] = {
-        "error", "pong", "stop_done", "move_done", "turn_done", "actuate_done", "display_done"
+        "error", "pong", "stop_done", "move_done", "turn_done", "actuate_done", "display_done", "motor_done"
     };
     return kinds[type];
 }
@@ -258,7 +258,7 @@ bool Protocol_Parse(char *line, Request *req)
     req->hasId = f[ID].isInteger;
     req->id = f[ID].integer;
     if (!f[TYPE].string) return false;
-    for (unsigned i = CMD_PING; i <= CMD_DISPLAY; ++i)
+    for (unsigned i = CMD_PING; i <= CMD_MOTOR; ++i)
     {
         if (!strcmp(f[TYPE].string, types[i])) req->type = (Command)i;
     }
@@ -298,6 +298,15 @@ bool Protocol_Parse(char *line, Request *req)
         case CMD_DISPLAY:
             req->text = f[TEXT].string;
             return req->text != NULL;
+        case CMD_MOTOR:
+            /* 单电机测试：mech=地址 1..6，x=脉冲数，y=方向 0/1，speed=转速 RPM（可选）。 */
+            req->x = f[X].number;
+            req->y = f[Y].number;
+            req->speed = f[SPEED].isNumber ? f[SPEED].number : 30.0f;
+            return f[MECH].isInteger && req->mech >= 1u && req->mech <= 6u &&
+                   f[X].isInteger && req->x > 0.0f && req->x <= 100000.0f &&
+                   f[Y].isNumber && (req->y == 0.0f || req->y == 1.0f) &&
+                   req->speed > 0.0f && req->speed <= 100.0f;
         default:
             return false;
     }

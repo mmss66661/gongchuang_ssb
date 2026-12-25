@@ -36,6 +36,10 @@ volatile uint8_t zdt_dbg_last_frame[16] = {0};
 volatile uint8_t zdt_dbg_last_frame_length = 0;
 volatile uint8_t zdt_dbg_last_reply[8] = {0};
 volatile uint32_t zdt_dbg_reply_status = HAL_OK;
+volatile uint8_t zdt_dbg_cfg[4][28];
+volatile uint8_t zdt_dbg_cfg_status[4];
+volatile uint8_t zdt_dbg_cfg_write_status = 0xFFu;
+volatile uint16_t zdt_dbg_voltage[4];
 
 static void zdt_dbg_record_command(uint32_t command,
                                    const uint8_t *frame,
@@ -81,7 +85,7 @@ static struct
     bool retryRead;
     uint8_t byte, address, function, length, received;
     uint32_t lastMs;
-    uint8_t reply[8];
+    uint8_t reply[40];
 } bus;
 
 void ZDT_ReceiveError(void)
@@ -123,7 +127,7 @@ static void AbortReceive(void)
 }
 
 static HAL_StatusTypeDef PollExchange(uint32_t command, uint8_t *frame, uint8_t length,
-                                      uint8_t reply[8], uint8_t replyLength)
+                                      uint8_t *reply, uint8_t replyLength)
 {
     uint32_t elapsed = HAL_GetTick() - bus.lastMs;
     if (!bus.pending)
@@ -172,7 +176,7 @@ static HAL_StatusTypeDef PollExchange(uint32_t command, uint8_t *frame, uint8_t 
 }
 
 static HAL_StatusTypeDef ZDT_Request(uint32_t command, uint8_t *frame, uint8_t length,
-                                    uint8_t reply[8], uint8_t replyLength, bool poll)
+                                    uint8_t *reply, uint8_t replyLength, bool poll)
 {
     HAL_StatusTypeDef status;
     if (poll)
@@ -189,13 +193,16 @@ static HAL_StatusTypeDef ZDT_Request(uint32_t command, uint8_t *frame, uint8_t l
         }
     }
     bool read = command == ZDT_DBG_CMD_READ_FLAGS || command == ZDT_DBG_CMD_READ_POSITION ||
-                command == ZDT_DBG_CMD_READ_ENCODER;
+                command == ZDT_DBG_CMD_READ_ENCODER || command == ZDT_DBG_CMD_READ_CONFIG ||
+                command == ZDT_DBG_CMD_READ_VOLTAGE;
     if (status == HAL_OK)
     {
         bool valid = reply[0] == frame[0] && reply[1] == frame[1] &&
                      reply[replyLength - 1u] == ZDT_CHECKSUM;
         if (command == ZDT_DBG_CMD_READ_FLAGS) valid &= (reply[2] & 0x40u) == 0;
         if (command == ZDT_DBG_CMD_READ_POSITION) valid &= reply[2] <= 1u;
+        if (command == ZDT_DBG_CMD_READ_CONFIG)
+            valid &= reply[2] == 33u && reply[3] == 21u;
         if (!read)
         {
             /* 同步预装载必须等接收确认。独立位置指令也可能仅返回到位。 */
@@ -351,6 +358,25 @@ HAL_StatusTypeDef ZDT_PollQueue(uint8_t address, uint8_t direction, uint16_t rpm
     return SendPosition(address, direction, rpm, acceleration, pulses, 2u, true, true);
 }
 
+HAL_StatusTypeDef ZDT_PollMoveRelative(uint8_t address, uint8_t direction, uint16_t rpm,
+                                       uint8_t acceleration, uint32_t pulses)
+{
+    /* 单轮独立相对位置，用于堵转保护恢复后补齐剩余行程。 */
+    if (pulses == 0 || direction > ZDT_MOTOR_DIR_CCW) return HAL_ERROR;
+    return SendPosition(address, direction, rpm, acceleration, pulses, 2u, false, true);
+}
+
+HAL_StatusTypeDef ZDT_PollClearStall(uint8_t address)
+{
+    if (bus.pending || bus.retryRead) return HAL_BUSY;
+    if (HAL_GetTick() - bus.lastMs < ZDT_FRAME_GAP_MS) return HAL_BUSY;
+    uint8_t clear[4] = {address, 0x0Eu, 0x52u, ZDT_CHECKSUM};
+    __HAL_UART_CLEAR_OREFLAG(&huart4);
+    HAL_StatusTypeDef status = WriteFrame(ZDT_DBG_CMD_CLEAR_STALL, clear, sizeof(clear));
+    bus.lastMs = HAL_GetTick();
+    return status;
+}
+
 HAL_StatusTypeDef ZDT_PollJog(uint8_t address, uint8_t direction, uint16_t pulses)
 {
     /* Emm 02：相对实时位置，限量单步，立即执行。 */
@@ -448,7 +474,40 @@ ZDT_Feedback ZDT_GetFeedback(uint8_t address)
     return motor;
 }
 
-bool ZDT_MonitorPoll(bool allowCadReference)
+HAL_StatusTypeDef ZDT_PollReadConfig(uint8_t address, uint8_t config[28])
+{
+    uint8_t frame[] = {address, 0x42u, 0x6Cu, ZDT_CHECKSUM};
+    uint8_t reply[40] = {0};
+    HAL_StatusTypeDef status = ZDT_Request(ZDT_DBG_CMD_READ_CONFIG, frame, sizeof(frame),
+                                           reply, 33u, true);
+    if (status == HAL_OK) memcpy(config, reply + 4, 28u);
+    return status;
+}
+
+HAL_StatusTypeDef ZDT_PollWriteConfig(uint8_t address, const uint8_t config[28], bool save)
+{
+    uint8_t frame[33];
+    frame[0] = address;
+    frame[1] = 0x48u;
+    frame[2] = 0xD1u;
+    frame[3] = save ? 1u : 0u;
+    for (uint8_t k = 0; k < 28u; ++k) frame[4u + k] = config[k];
+    frame[32] = ZDT_CHECKSUM;
+    uint8_t reply[8] = {0};
+    return ZDT_Request(ZDT_DBG_CMD_WRITE_CONFIG, frame, sizeof(frame), reply, 4u, true);
+}
+
+HAL_StatusTypeDef ZDT_PollReadVoltage(uint8_t address, uint16_t *mV)
+{
+    uint8_t frame[] = {address, 0x24u, ZDT_CHECKSUM};
+    uint8_t reply[8] = {0};
+    HAL_StatusTypeDef status = ZDT_Request(ZDT_DBG_CMD_READ_VOLTAGE, frame, sizeof(frame),
+                                           reply, 5u, true);
+    if (status == HAL_OK) *mV = ((uint16_t)reply[2] << 8) | reply[3];
+    return status;
+}
+
+bool ZDT_MonitorPoll(bool allowCadReference, bool idle)
 {
     static uint32_t lastMs;
     enum { FLAGS, ENCODER, CAD_REFERENCE };
@@ -460,19 +519,94 @@ bool ZDT_MonitorPoll(bool allowCadReference)
     static unsigned slot;
     const unsigned slots = sizeof(cycle) / sizeof(cycle[0]);
     uint32_t now = HAL_GetTick();
-    /* 上电先解除一次驱动器锁存的堵转保护：断电后 Z 可能停在机械底限位，
-     * 保护标志会阻止自动配对和后续动作。只在上电后执行一次。 */
-    static uint8_t clearAxis = ROBOT_X_ID;
-    if (clearAxis)
+    /* 上电先解除驱动器锁存的堵转保护：断电后 Z 可能停在机械底限位、
+     * 车轮也可能残留保护标志，保护标志会阻止自动配对和后续动作。
+     * 只在上电后按固定顺序执行一次。 */
+    static const uint8_t clearOrder[] = {
+        ROBOT_X_ID, ROBOT_Z_ID, 1u, 2u, 3u, 4u
+    };
+    static uint8_t clearIndex;
+    static uint8_t cfgIndex;
+    static uint8_t autoClear;
+    static uint8_t autoCleared;
+    if (clearIndex < sizeof(clearOrder))
     {
         if (bus.pending || bus.retryRead || now - lastMs < ZDT_MONITOR_PERIOD_MS ||
             now - bus.lastMs < ZDT_FRAME_GAP_MS) return false;
-        uint8_t clear[4] = {clearAxis, 0x0Eu, 0x52u, ZDT_CHECKSUM};
+        uint8_t clear[4] = {clearOrder[clearIndex], 0x0Eu, 0x52u, ZDT_CHECKSUM};
         __HAL_UART_CLEAR_OREFLAG(&huart4);
         WriteFrame(ZDT_DBG_CMD_CLEAR_STALL, clear, sizeof(clear));
         bus.lastMs = HAL_GetTick();
         lastMs = bus.lastMs;
-        clearAxis = clearAxis == ROBOT_X_ID ? ROBOT_Z_ID : 0u;
+        ++clearIndex;
+        return false;
+    }
+    /* 上电读取四个车轮的驱动配置，便于核对堵转保护参数（只读一次）。 */
+    if (cfgIndex < 4u)
+    {
+        uint8_t cfgReply[28];
+        HAL_StatusTypeDef cfgStatus = ZDT_PollReadConfig((uint8_t)(cfgIndex + 1u), cfgReply);
+        if (cfgStatus == HAL_BUSY) return true;
+        zdt_dbg_cfg_status[cfgIndex] = (uint8_t)cfgStatus;
+        if (cfgStatus == HAL_OK)
+        {
+            for (uint8_t k = 0; k < 28u; ++k) zdt_dbg_cfg[cfgIndex][k] = cfgReply[k];
+        }
+        ++cfgIndex;
+        return true;
+    }
+    /* 轮 4 的最大输出电压被限在 4000mV、堵转保护偏严，上电统一到与轮 1 一致
+     * 并把堵转保护放宽到 3000mA / 12000ms；写入后参数一致就不再重复写。 */
+    static uint8_t cfgFixStage;
+    static uint8_t fixCfg[28];
+    if (cfgFixStage < 2u)
+    {
+        if (cfgFixStage == 0u)
+        {
+            for (uint8_t k = 0; k < 28u; ++k) fixCfg[k] = zdt_dbg_cfg[3][k];
+            fixCfg[12] = 0x13u; fixCfg[13] = 0x88u; /* 最大输出电压 5000mV */
+            fixCfg[22] = 0x0Bu; fixCfg[23] = 0xB8u; /* 堵转检测电流 3000mA */
+            fixCfg[24] = 0x2Eu; fixCfg[25] = 0xE0u; /* 堵转检测时间 12000ms */
+            fixCfg[26] = 0x00u; fixCfg[27] = 0x0Fu; /* 位置到达窗口 15 */
+            bool same = true;
+            for (uint8_t k = 0; k < 28u; ++k)
+            {
+                if (zdt_dbg_cfg[3][k] != fixCfg[k]) same = false;
+            }
+            cfgFixStage = same ? 2u : 1u;
+        }
+        if (cfgFixStage == 1u)
+        {
+            HAL_StatusTypeDef st = ZDT_PollWriteConfig(4u, fixCfg, true);
+            if (st == HAL_BUSY) return true;
+            zdt_dbg_cfg_write_status = (uint8_t)st;
+            cfgFixStage = 2u;
+            return true;
+        }
+    }
+    /* 上电读取四个车轮驱动器的总线电压，用于排查供电/压降（只读一次）。 */
+    static uint8_t voltIndex;
+    if (voltIndex < 4u)
+    {
+        uint16_t mv = 0u;
+        HAL_StatusTypeDef voltStatus = ZDT_PollReadVoltage((uint8_t)(voltIndex + 1u), &mv);
+        if (voltStatus == HAL_BUSY) return true;
+        if (voltStatus == HAL_OK) zdt_dbg_voltage[voltIndex] = mv;
+        ++voltIndex;
+        return true;
+    }
+    /* 空闲时自动解除一次运行中锁存的堵转保护；同一地址在恢复前只清一次，
+     * 避免驱动器持续报保护时反复占用总线。 */
+    if (autoClear)
+    {
+        if (bus.pending || bus.retryRead || now - lastMs < ZDT_MONITOR_PERIOD_MS ||
+            now - bus.lastMs < ZDT_FRAME_GAP_MS) return false;
+        uint8_t clear[4] = {autoClear, 0x0Eu, 0x52u, ZDT_CHECKSUM};
+        __HAL_UART_CLEAR_OREFLAG(&huart4);
+        WriteFrame(ZDT_DBG_CMD_CLEAR_STALL, clear, sizeof(clear));
+        bus.lastMs = HAL_GetTick();
+        lastMs = bus.lastMs;
+        autoClear = 0u;
         return false;
     }
     bool start = !monitoring;
@@ -490,7 +624,7 @@ bool ZDT_MonitorPoll(bool allowCadReference)
         monitoring = true;
         lastMs = now;
     }
-    uint8_t flags;
+    uint8_t flags = 0u;
     uint8_t id = cycle[slot].id;
     HAL_StatusTypeDef status;
     switch (cycle[slot].command)
@@ -500,6 +634,23 @@ bool ZDT_MonitorPoll(bool allowCadReference)
         default: status = ZDT_PollFlags(id, &flags); break;
     }
     if (status == HAL_BUSY) return true;
+    if (cycle[slot].command == FLAGS && status == HAL_OK &&
+        id >= 1u && id <= ZDT_MOTOR_COUNT)
+    {
+        uint8_t bit = (uint8_t)(1u << (id - 1u));
+        if ((flags & ZDT_STATUS_STALL_PROTECTION) != 0u)
+        {
+            if (idle && autoClear == 0u && (autoCleared & bit) == 0u)
+            {
+                autoCleared |= bit;
+                autoClear = id;
+            }
+        }
+        else
+        {
+            autoCleared &= (uint8_t)~bit;
+        }
+    }
     monitoring = false;
     slot = (slot + 1u) % slots;
     return false;

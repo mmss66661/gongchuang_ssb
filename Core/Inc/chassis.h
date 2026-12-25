@@ -27,6 +27,7 @@ extern volatile HAL_StatusTypeDef chassis_dbg_status;
 extern volatile uint8_t chassis_dbg_motor_id;
 extern volatile uint8_t chassis_dbg_motor_flags[4];
 extern volatile uint8_t chassis_dbg_online_mask;
+extern volatile int32_t chassis_dbg_travel[4];
 extern volatile HAL_StatusTypeDef chassis_dbg_probe_status[4];
 
 HAL_StatusTypeDef Chassis_RunStartupDemo(uint32_t bootMs);

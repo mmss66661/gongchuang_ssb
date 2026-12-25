@@ -33,6 +33,23 @@ static struct
     bool committed;
 } active;
 
+/* 单电机测试：只驱动指定地址的步进电机，用于换电机/机械排查。 */
+#define MOTOR_TEST_TIMEOUT_MS   3000u
+#define MOTOR_TEST_TOL_COUNTS   3072u
+static struct
+{
+    bool active;
+    uint32_t id;
+    uint8_t addr, dir;
+    uint16_t rpm;
+    uint32_t pulses;
+    uint32_t startedMs;
+    uint8_t stage;
+    int64_t startCounts;
+} motorTest;
+/* 0=未运行 1=成功 2=超时 3=stall 4=motor_timeout 5=motor_uart 6=stop 7=其他 */
+volatile uint8_t motorTestLastResult = 0u;
+
 /* 只记录已确认交接的物料。单机构 stop 不应清空已装车的物料。 */
 static struct
 {
@@ -93,6 +110,87 @@ static void ReconcileDeck(void)
     Send("mcu_error", NULL, false, data);
 }
 
+static void MotorTestFinish(bool ok, const char *reason)
+{
+    char data[96];
+    if (ok)
+    {
+        snprintf(data, sizeof(data), "\"addr\":%u,\"pulses\":%lu",
+                 (unsigned)motorTest.addr, (unsigned long)motorTest.pulses);
+    }
+    else
+    {
+        if (!reason || strlen(reason) > 48 || strpbrk(reason, "\"\\\n\r\t")) reason = "device_error";
+        snprintf(data, sizeof(data), "\"addr\":%u,\"reason\":\"%s\"",
+                 (unsigned)motorTest.addr, reason);
+    }
+    Send("motor_done", &motorTest.id, ok, data);
+    uint8_t code = 7u;
+    if (ok) code = 1u;
+    else if (reason && !strcmp(reason, "timeout")) code = 2u;
+    else if (reason && !strcmp(reason, "stall")) code = 3u;
+    else if (reason && !strcmp(reason, "motor_timeout")) code = 4u;
+    else if (reason && !strcmp(reason, "motor_uart")) code = 5u;
+    else if (reason && !strcmp(reason, "stopped")) code = 6u;
+    motorTestLastResult = code;
+    motorTest.active = false;
+    motorTest.stage = 0;
+}
+
+static HAL_StatusTypeDef MotorTestStep(const char **reason)
+{
+    uint8_t flags;
+    int64_t counts;
+    HAL_StatusTypeDef status;
+    uint8_t address = motorTest.addr;
+    switch (motorTest.stage)
+    {
+        case 0:
+            status = ZDT_PollPosition(address, &motorTest.startCounts);
+            if (status == HAL_OK) motorTest.stage = 1;
+            break;
+        case 1:
+            status = ZDT_PollMoveRelative(address, motorTest.dir, motorTest.rpm,
+                                          CHASSIS_ACCELERATION, motorTest.pulses);
+            if (status == HAL_OK) motorTest.stage = 2;
+            break;
+        case 2:
+            status = ZDT_PollFlags(address, &flags);
+            if (status == HAL_OK)
+            {
+                if (flags & ZDT_STATUS_STALL_PROTECTION)
+                {
+                    *reason = "stall";
+                    return HAL_ERROR;
+                }
+                motorTest.stage = 3;
+            }
+            break;
+        case 3:
+            status = ZDT_PollPosition(address, &counts);
+            if (status == HAL_OK)
+            {
+                int64_t expected = (int64_t)motorTest.pulses * ZDT_POSITION_COUNTS_PER_REV /
+                                   ZDT_PULSES_PER_REVOLUTION;
+                int64_t travelled = counts - motorTest.startCounts;
+                if (travelled < 0) travelled = -travelled;
+                if (travelled >= expected - MOTOR_TEST_TOL_COUNTS &&
+                    travelled <= expected + MOTOR_TEST_TOL_COUNTS)
+                {
+                    return HAL_OK;
+                }
+                motorTest.stage = 2;
+            }
+            break;
+        default:
+            *reason = "state";
+            return HAL_ERROR;
+    }
+    if (status == HAL_BUSY || status == HAL_OK) return HAL_BUSY;
+    *reason = status == HAL_TIMEOUT ? "motor_timeout" : "motor_uart";
+    return status;
+}
+
 static bool Stop(uint32_t mech, const char *reason)
 {
     if (Calibration_Active())
@@ -103,6 +201,11 @@ static bool Stop(uint32_t mech, const char *reason)
     /* 0 号广播会影响同一总线的升降和伸缩轴。分机构停机时保护另一机构的事务。 */
     if (drive && (!mech || active.type != CMD_ACTUATE) && Chassis_Stop() != HAL_OK) ok = false;
     if (arm && Operator_Stop() != HAL_OK) ok = false;
+
+    if (motorTest.active && (!mech || mech == ROBOT_CHASSIS_ID))
+    {
+        MotorTestFinish(false, ok ? reason : "stop_failed");
+    }
 
     if (active.type != CMD_UNKNOWN && (active.type == CMD_ACTUATE ? arm : drive))
     {
@@ -116,7 +219,7 @@ static bool Stop(uint32_t mech, const char *reason)
 
 static bool HostControlsMotion(void)
 {
-    return active.type != CMD_UNKNOWN || Operator_Holding();
+    return active.type != CMD_UNKNOWN || Operator_Holding() || motorTest.active;
 }
 
 static void LinkFault(const char *reason)
@@ -240,7 +343,35 @@ static void Dispatch(const Request *request)
         Fail(request->type, request->id, "dispatch", "calibration_active");
         return;
     }
-    if (active.type != CMD_UNKNOWN)
+    if (request->type == CMD_MOTOR)
+    {
+        if (GPIO_ReadKeys() & (1u << 7))
+        {
+            Fail(request->type, request->id, "dispatch", "key_stop");
+            return;
+        }
+        if (Calibration_Active())
+        {
+            Fail(request->type, request->id, "dispatch", "calibration_active");
+            return;
+        }
+        if (active.type != CMD_UNKNOWN || motorTest.active)
+        {
+            Fail(request->type, request->id, "dispatch", "busy");
+            return;
+        }
+        motorTest.active = true;
+        motorTest.id = request->id;
+        motorTest.addr = (uint8_t)request->mech;
+        motorTest.dir = (uint8_t)request->y;
+        motorTest.rpm = (uint16_t)(request->speed + 0.5f);
+        motorTest.pulses = (uint32_t)request->x;
+        motorTest.startedMs = lastHostMs;
+        motorTest.stage = 0;
+        motorTest.startCounts = 0;
+        return;
+    }
+    if (active.type != CMD_UNKNOWN || motorTest.active)
     {
         Fail(request->type, request->id, "dispatch", "busy");
         return;
@@ -286,8 +417,31 @@ static void HostByte(uint8_t byte)
 {
     if (byte != '\n')
     {
-        if (byte == 0 || lineLength == PROTOCOL_LINE_MAX) discardLine = true;
-        if (!discardLine) line[lineLength++] = (char)byte;
+        if (discardLine)
+        {
+            /* 噪声行里遇到 JSON 起点时重新同步，避免前导噪声把整行作废。 */
+            if (byte == '{')
+            {
+                discardLine = false;
+                lineLength = 1;
+                line[0] = '{';
+            }
+            return;
+        }
+        if (byte == 0 || (lineLength == 0 && byte != '{' &&
+            byte != ' ' && byte != '\t' && byte != '\r'))
+        {
+            discardLine = true;
+            lineLength = 0;
+            return;
+        }
+        if (lineLength == PROTOCOL_LINE_MAX)
+        {
+            discardLine = true;
+            lineLength = 0;
+            return;
+        }
+        line[lineLength++] = (char)byte;
         return;
     }
     if (!discardLine && lineLength)
@@ -371,6 +525,20 @@ static void PollAction(bool monitorBusy)
         const char *fault = Operator_Service();
         if (fault) { LinkFault(fault); return; }
     }
+    if (motorTest.active)
+    {
+        if (HAL_GetTick() - motorTest.startedMs >= MOTOR_TEST_TIMEOUT_MS)
+        {
+            MotorTestFinish(false, "timeout");
+            return;
+        }
+        if (monitorBusy) return;
+        const char *reason = NULL;
+        HAL_StatusTypeDef status = MotorTestStep(&reason);
+        if (status == HAL_BUSY) return;
+        MotorTestFinish(status == HAL_OK, reason);
+        return;
+    }
     if (active.type == CMD_UNKNOWN) return;
     bool arm = active.type == CMD_ACTUATE;
     uint32_t timeout = arm ? ROBOT_OPERATOR_TIMEOUT_MS : ROBOT_DRIVE_TIMEOUT_MS;
@@ -451,8 +619,9 @@ void Robot_Poll(void)
         Calibration_Poll(false, true);
         return;
     }
+    bool idle = !HostControlsMotion() && !Calibration_Active();
     bool monitorBusy = ZDT_MonitorPoll((!HostControlsMotion() || Operator_WaitingForLook()) &&
-                                      !Calibration_Active());
+                                      !Calibration_Active(), idle);
     Calibration_Poll(!HostControlsMotion(), monitorBusy);
     if (!Calibration_Active()) PollAction(monitorBusy);
     Servo_Poll();

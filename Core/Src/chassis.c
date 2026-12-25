@@ -10,7 +10,7 @@
 #define CHASSIS_PROBE_INTERVAL_MS   100u
 #define CHASSIS_MOVE_TIMEOUT_MS     3500u
 #define CHASSIS_POLL_INTERVAL_MS    20u
-#define CHASSIS_TRAVEL_TOL_COUNTS   320u
+#define CHASSIS_TRAVEL_TOL_COUNTS   3072u
 
 typedef struct
 {
@@ -44,6 +44,7 @@ volatile HAL_StatusTypeDef chassis_dbg_status = HAL_OK;
 volatile uint8_t chassis_dbg_motor_id = 0u;
 volatile uint8_t chassis_dbg_motor_flags[WHEEL_COUNT] = {0};
 volatile uint8_t chassis_dbg_online_mask = 0u;
+volatile int32_t chassis_dbg_travel[WHEEL_COUNT] = {0};
 volatile HAL_StatusTypeDef chassis_dbg_probe_status[WHEEL_COUNT] = {
     HAL_TIMEOUT, HAL_TIMEOUT, HAL_TIMEOUT, HAL_TIMEOUT
 };
@@ -260,7 +261,8 @@ HAL_StatusTypeDef Chassis_RunStartupDemo(uint32_t bootMs)
 /* 比赛路径。每次调用只推进一个状态，四轮均收到预装载确认后才广播同步。 */
 typedef enum
 {
-    PROBE, ENABLE_WHEEL, READ_START, QUEUE, SYNC, CHECK_FLAGS, CHECK_TRAVEL, SETTLE, COMPLETE
+    PROBE, ENABLE_WHEEL, READ_START, QUEUE, SYNC, CHECK_FLAGS, CHECK_TRAVEL,
+    STALL_CLEAR, STALL_RETRY, STALL_QUEUE, SETTLE, COMPLETE
 } DrivePhase;
 
 static struct
@@ -280,6 +282,12 @@ static struct
     uint8_t corrections;
     uint32_t settledMs;
     uint32_t lastYawMs;
+    uint8_t stallRetryCount[WHEEL_COUNT];
+    uint8_t stallRetries;
+    bool stallResume;
+    uint32_t stallClearMs;
+    uint32_t retryPulses;
+    uint8_t retryDirection;
 } drive;
 
 static BodyMotion lastMotion, integrated;
@@ -295,6 +303,10 @@ bool Chassis_GetOdometry(BodyMotion *last, BodyMotion *world)
 
 static const char *Plan(float forwardMm, float leftMm, float angleDeg)
 {
+    for (Wheel w = LEFT_REAR; w < WHEEL_COUNT; ++w) drive.stallRetryCount[w] = 0u;
+    drive.stallRetries = 0u;
+    drive.stallResume = false;
+    drive.stallClearMs = 0u;
     if (forwardMm == 0 && leftMm == 0 && angleDeg == 0)
     {
         drive.phase = COMPLETE;
@@ -416,6 +428,26 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
             chassis_dbg_motor_flags[i] = flags;
             if (flags & ZDT_STATUS_STALL_PROTECTION)
             {
+                uint8_t bit = (uint8_t)(1u << i);
+                /* 启动/换向瞬间偶发保护时先清除保护并补发剩余行程；
+                 * 每个轮子最多重试两次，仍报保护才判为真实堵转。 */
+                if (drive.phase == CHECK_FLAGS && drive.stallRetryCount[i] < 2u &&
+                    drive.stallRetries < 6u)
+                {
+                    ++drive.stallRetryCount[i];
+                    ++drive.stallRetries;
+                    drive.reached &= (uint8_t)~bit;
+                    drive.stallResume = true;
+                    drive.phase = STALL_CLEAR;
+                    break;
+                }
+                if (drive.phase == PROBE && drive.stallRetries < 6u)
+                {
+                    ++drive.stallRetries;
+                    drive.stallResume = false;
+                    drive.phase = STALL_CLEAR;
+                    break;
+                }
                 *reason = "stall";
                 return HAL_ERROR;
             }
@@ -428,15 +460,11 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
                 *reason = "motor_disabled";
                 return HAL_ERROR;
             }
-            else if (flags & ZDT_STATUS_AT_TARGET)
-            {
-                drive.phase = CHECK_TRAVEL;
-            }
             else
             {
-                /* 轮询所有驱动器，一只轮子未到位时仍能及时发现其他轮堵转。 */
-                drive.reached &= ~(1u << i);
-                drive.wheel = (i + 1) % WHEEL_COUNT;
+                /* 驱动器在目标附近微调时到位标志可能暂时不置位；
+                 * 始终读回位置按容差核对，避免一直停在状态轮询直到超时。 */
+                drive.phase = CHECK_TRAVEL;
             }
             break;
         case ENABLE_WHEEL:
@@ -463,6 +491,7 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
         case CHECK_TRAVEL:
             status = ZDT_PollPosition(address, &counts);
             if (status != HAL_OK) break;
+            chassis_dbg_travel[i] = (int32_t)(counts - drive.start[i]);
             drive.phase = CHECK_FLAGS;
             drive.wheel = (i + 1) % WHEEL_COUNT;
             if (TravelMatches(counts - drive.start[i], drive.pulses[i]))
@@ -482,6 +511,63 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
             else
             {
                 drive.reached &= ~(1u << i);
+            }
+            break;
+        case STALL_CLEAR:
+            status = ZDT_PollClearStall(address);
+            if (status == HAL_OK)
+            {
+                drive.stallClearMs = HAL_GetTick();
+                drive.phase = STALL_RETRY;
+            }
+            break;
+        case STALL_RETRY:
+            if (now - drive.stallClearMs < 30u) return HAL_BUSY;
+            if (!drive.stallResume)
+            {
+                drive.phase = PROBE;
+                return HAL_BUSY;
+            }
+            status = ZDT_PollPosition(address, &counts);
+            if (status != HAL_OK) break;
+            chassis_dbg_travel[i] = (int32_t)(counts - drive.start[i]);
+            if (TravelMatches(counts - drive.start[i], drive.pulses[i]))
+            {
+                drive.delta[i] = wheels[i].forwardDirection == ZDT_MOTOR_DIR_CW
+                               ? counts - drive.start[i] : drive.start[i] - counts;
+                drive.reached |= 1u << i;
+                drive.phase = CHECK_FLAGS;
+                drive.wheel = (i + 1) % WHEEL_COUNT;
+                break;
+            }
+            {
+                int64_t expected = (int64_t)drive.pulses[i] * ZDT_POSITION_COUNTS_PER_REV /
+                                   ZDT_PULSES_PER_REVOLUTION;
+                int64_t signedExpected = drive.direction[i] == ZDT_MOTOR_DIR_CW
+                                       ? expected : -expected;
+                int64_t remaining = drive.start[i] + signedExpected - counts;
+                int64_t magnitude = remaining < 0 ? -remaining : remaining;
+                uint32_t pulses = (uint32_t)((magnitude * ZDT_PULSES_PER_REVOLUTION +
+                                              ZDT_POSITION_COUNTS_PER_REV / 2) /
+                                             ZDT_POSITION_COUNTS_PER_REV);
+                if (pulses == 0)
+                {
+                    drive.phase = CHECK_FLAGS;
+                    break;
+                }
+                drive.retryPulses = pulses;
+                drive.retryDirection = remaining >= 0 ? ZDT_MOTOR_DIR_CW : ZDT_MOTOR_DIR_CCW;
+                drive.phase = STALL_QUEUE;
+            }
+            break;
+        case STALL_QUEUE:
+            status = ZDT_PollMoveRelative(address, drive.retryDirection, drive.rpm[i],
+                                          CHASSIS_ACCELERATION, drive.retryPulses);
+            if (status == HAL_OK)
+            {
+                drive.reached &= (uint8_t)~(1u << i);
+                drive.phase = CHECK_FLAGS;
+                drive.wheel = (i + 1) % WHEEL_COUNT;
             }
             break;
         case SETTLE:

@@ -90,7 +90,7 @@ HAL_StatusTypeDef Servo_Move(ServoId id,uint16_t angle){
     return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollEncoder(uint8_t id,uint16_t *p){*p=phase[id];return HAL_OK;}
-bool ZDT_MonitorPoll(bool allowCadReference){
+bool ZDT_MonitorPoll(bool allowCadReference, bool idle){
     if(tick%40==0){ArmEncoder_Poll(5);ArmEncoder_Poll(6);}
     if (pairWhenIdle && allowCadReference && tick % 40 == 0)
     {
@@ -149,6 +149,10 @@ HAL_StatusTypeDef ZDT_PollJog(uint8_t a,uint8_t d,uint16_t n){
 HAL_StatusTypeDef ZDT_PollQueue(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n){
     assert(a>=1&&a<=4);wheelMoves++;queued[a]=d?-(int)n:(int)n;rpm=r;return HAL_OK;
 }
+HAL_StatusTypeDef ZDT_PollMoveRelative(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n){
+    return ZDT_PollQueue(a,d,r,acc,n);
+}
+HAL_StatusTypeDef ZDT_PollClearStall(uint8_t a){return a>=1&&a<=ZDT_MOTOR_COUNT?HAL_OK:HAL_ERROR;}
 HAL_StatusTypeDef ZDT_PollSync(void){
     drivePending=true;
     FinishDrive();

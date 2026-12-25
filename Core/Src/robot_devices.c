@@ -17,6 +17,7 @@
 #define PLANE_YAW_SPAN_DEG  12.0f
 #define PLANE_YAW_TOL_DEG   0.45f
 #define PLANE_YAW_SPEED_DPS 8.0f
+#define ARM_FINAL_SAMPLE_MS 30u
 
 typedef struct
 {
@@ -45,6 +46,7 @@ static struct
     uint16_t pulses;
     unsigned settled, verified;
     bool active, yawEnabled, targetSent, servoWaiting;
+    bool localLook;
     float yawTarget, planeStartYaw;
     uint32_t lastCommandMs, enableMs, lastSequence;
     unsigned stableFrames, step;
@@ -300,6 +302,7 @@ static void StartMotion(void)
 {
     arm.plane = false;
     arm.holding = false;
+    arm.localLook = false;
     arm.verified = arm.settled = arm.stableFrames = 0;
     arm.active = true;
     arm.servoWaiting = false;
@@ -380,7 +383,14 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
                 else arm.phase = READ_AXIS;
             }
             else if (!(flags & ZDT_STATUS_ENABLED)) return Fail(reason, "axis_disabled");
-            else if (flags & ZDT_STATUS_AT_TARGET) arm.phase = VERIFY_AXIS;
+            else if (flags & ZDT_STATUS_AT_TARGET)
+            {
+                bool finalSettle = observation.returning &&
+                                   ((arm.localLook && arm.step == 0u) ||
+                                    (!arm.localLook && arm.step == 4u));
+                if (!finalSettle || HAL_GetTick() - arm.waitMs >= ARM_FINAL_SAMPLE_MS)
+                    arm.phase = VERIFY_AXIS;
+            }
             else if (HAL_GetTick() - arm.waitMs >= 50u) arm.phase = VERIFY_AXIS;
             break;
         case ENABLE_AXIS:
@@ -438,12 +448,23 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
                 return Fail(reason, "axis_out_of_range");
 #endif
             /* 仅最终拍照姿态使用 64 计数精度；抬升/收臂等中间步骤沿用 0.5 mm。 */
-            bool finalPose = observation.returning && (arm.step == 3u || arm.step == 4u);
+            bool finalPose = observation.returning &&
+                             (arm.localLook ? arm.step < 2u : (arm.step == 3u || arm.step == 4u));
             float tolerance = finalPose ?
                 fabsf(axis->mmPerRev) * ARM_POINT_TOL / ZDT_POSITION_COUNTS_PER_REV : ARM_AXIS_TOL_MM;
+            /* 抬升到避障高度后 TurnTo 会按 ARM_Z_CLEAR_POS-64 联锁；0.5 mm 中间
+             * 容差可能低于该阈值，所以抬升步骤还要保证真正越过避障下限。 */
+            float clearFloorMm = 0.0f;
+            bool needsClear = axis->address == ROBOT_Z_ID &&
+                              target >= ARM_CLEAR_Z_MM - 0.01f;
+            if (needsClear &&
+                !ArmEncoder_CoordinateAt(axis, ARM_Z_CLEAR_POS - ARM_POINT_TOL, &clearFloorMm))
+                return Fail(reason, "axis_out_of_range");
+            bool reached = fabsf(measured - target) <= tolerance &&
+                           (!needsClear || measured >= clearFloorMm);
             if (arm.phase == READ_AXIS_ENCODER)
             {
-                if (fabsf(measured - target) <= tolerance)
+                if (reached)
                 {
                     arm.phase = CHECK_AXIS;
                     return HAL_OK;
@@ -452,41 +473,79 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
                 break;
             }
             int32_t stableTol = ARM_POINT_TOL / 4;
-            if (fabsf(measured - target) <= tolerance)
+            uint32_t now = HAL_GetTick();
+            bool finalSettle = finalPose && axis->address == ROBOT_Z_ID;
+            if (!finalSettle)
+            {
+                if (reached)
+                {
+                    arm.phase = CHECK_AXIS;
+                    return HAL_OK;
+                }
+                if (!finalPose)
+                {
+                    /* 中间步骤按残差闭环修正驱动器上行到位偏差。 */
+                    if (arm.verified == 0 || abs(position - arm.lastPosition) > stableTol)
+                    {
+                        arm.lastPosition = position;
+                        arm.verified = 1;
+                        arm.phase = WAIT_AXIS;
+                        arm.waitMs = now;
+                        break;
+                    }
+                    arm.lastPosition = position;
+                    if (++arm.verified < 2u)
+                    {
+                        arm.phase = WAIT_AXIS;
+                        arm.waitMs = now;
+                        break;
+                    }
+                    arm.verified = 0;
+                    float residual = target - measured;
+                    if (arm.corrections < 4u)
+                    {
+                        arm.commandBias += residual;
+                        arm.corrections++;
+                        arm.phase = COMMAND_AXIS;
+                        break;
+                    }
+                }
+                arm.phase = WAIT_AXIS;
+                arm.waitMs = now;
+                break;
+            }
+            /* 最终拍照姿态：Z 轴刚到位时会短暂回弹，必须等连续多次新鲜
+             * 采样保持稳定且落在容差内才能确认，避免把瞬时经过目标当成到位。 */
+            if (arm.verified == 0 || abs(position - arm.lastPosition) > stableTol)
+            {
+                arm.lastPosition = position;
+                arm.verified = 1;
+                arm.phase = WAIT_AXIS;
+                arm.waitMs = now;
+                break;
+            }
+            arm.lastPosition = position;
+            if (++arm.verified < 3u)
+            {
+                arm.phase = WAIT_AXIS;
+                arm.waitMs = now;
+                break;
+            }
+            if (reached)
             {
                 arm.phase = CHECK_AXIS;
                 return HAL_OK;
             }
-            if (!finalPose)
+            if (arm.verified >= 10u && arm.corrections < 2u)
             {
-                /* 中间步骤按残差闭环修正驱动器上行到位偏差。 */
-                if (arm.verified == 0 || abs(position - arm.lastPosition) > stableTol)
-                {
-                    arm.lastPosition = position;
-                    arm.verified = 1;
-                    arm.phase = WAIT_AXIS;
-                    arm.waitMs = HAL_GetTick();
-                    break;
-                }
-                arm.lastPosition = position;
-                if (++arm.verified < 2u)
-                {
-                    arm.phase = WAIT_AXIS;
-                    arm.waitMs = HAL_GetTick();
-                    break;
-                }
-                arm.verified = 0;
-                float residual = target - measured;
-                if (arm.corrections < 4u)
-                {
-                    arm.commandBias += residual;
-                    arm.corrections++;
-                    arm.phase = COMMAND_AXIS;
-                    break;
-                }
+                /* 长时间停稳但不在容差内，才按残差修正一次目标。 */
+                arm.commandBias += target - measured;
+                arm.corrections++;
+                arm.phase = COMMAND_AXIS;
+                break;
             }
             arm.phase = WAIT_AXIS;
-            arm.waitMs = HAL_GetTick();
+            arm.waitMs = now;
             break;
         }
         case COMMAND_AXIS:
@@ -670,6 +729,21 @@ static HAL_StatusTypeDef MovePlaneX(uint16_t target, const char **reason)
 static HAL_StatusTypeDef MoveTool(const char **reason)
 {
     HAL_StatusTypeDef status;
+    if (observation.returning && arm.localLook)
+    {
+        switch (arm.step)
+        {
+            case 0: status = AxisMove(&lift, arm.dest.heightMm, reason); break;
+            case 1: status = AxisMove(&reach, arm.dest.radiusMm, reason); break;
+            case 2: status = TurnTo(arm.dest.motorRad, reason); break;
+            default: return Fail(reason, "tool_state");
+        }
+        if (status != HAL_OK) return status;
+        if (++arm.step < 3u) return HAL_BUSY;
+        arm.active = false;
+        arm.holding = true;
+        return HAL_OK;
+    }
     switch (arm.step)
     {
         case 0: status = AxisMove(&lift, fmaxf(ARM_CLEAR_Z_MM,arm.dest.heightMm), reason); break;
@@ -744,7 +818,15 @@ static HAL_StatusTypeDef PrepareObservation(const char **reason)
         return Fail(reason, "look_out_of_range");
     arm.dest.motorRad = target * DEG_TO_RAD;
     observation.returning = true;
+    /* X 已在拍照位附近且回转变化不超过避障联锁允许的小角度时，无需抬到
+     * 避障高度再收臂回转：直接按 Z→X→回转顺序走到拍照位，既安全也更快。 */
+    float currentRadius;
+    bool localLook =
+        fabsf(remainderf(current.yawDeg - observation.pose.yawDeg, 360.0f)) <= PLANE_YAW_SPAN_DEG &&
+        ArmEncoder_Coordinate(&reach, current.x, &currentRadius) &&
+        fabsf(currentRadius - arm.dest.radiusMm) <= 5.0f;
     StartMotion();
+    arm.localLook = localLook;
     return HAL_BUSY;
 }
 
@@ -903,6 +985,7 @@ HAL_StatusTypeDef Operator_Stop(void)
     arm.active = false;
     arm.holding = false;
     arm.plane = false;
+    arm.localLook = false;
     arm.yawEnabled = false;
     arm.targetSent = false;
     arm.servoWaiting = false;

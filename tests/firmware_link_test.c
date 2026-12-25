@@ -435,7 +435,7 @@ static void CheckLookWithoutTeaching(void)
     send("{\"t\":\"ping\",\"id\":87}\n",1);
     expect("\"look_confirmed\":false");
     assert(enableCount == enables);
-    send(LOOK,60);
+    send(LOOK,100);
     expect("\"stage\":\"look\"");
     expect("\"ok\":true");
     assert(enableCount == enables + 2 && Operator_Calibrated());

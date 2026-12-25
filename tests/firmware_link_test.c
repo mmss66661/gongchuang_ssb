@@ -593,9 +593,8 @@ static void CheckAutoCadTransfer(void)
 
 int main(void){
 #ifndef TEST_GEOMETRY
-    /* 实车右侧姿态和反馈增量决定角度转换。测试几何另用虚拟坐标。 */
-    assert(fabsf(ARM_YAW_ZERO_DEG-180.0f)<.01f);
-    assert(fabsf(ARM_YAW_ZERO_DEG-90.0f*ARM_YAW_RATIO-90.0f)<.01f);
+    /* look 位朝车左 (+90°) 对应达妙反馈 +90°：车头反馈 0°，零角为 0。测试几何另用虚拟坐标。 */
+    assert(fabsf(ARM_YAW_ZERO_DEG)<.01f);
     assert(ARM_YAW_RATIO>0);
 #endif
     buttons=128;

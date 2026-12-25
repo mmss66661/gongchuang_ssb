@@ -31,10 +31,10 @@ extern ArmAxis lift, reach;
 #define ARM_LIFT_DEFAULT  {ROBOT_Z_ID, GEO_Z_MM_PER_REV, NAN, NAN, NAN, 60}
 #define ARM_REACH_DEFAULT {ROBOT_X_ID, GEO_X_MM_PER_REV, NAN, NAN, NAN, 60}
 
-/* 实测夹爪朝车右时，车体相对角为 -90°，达妙反馈 +90°。
- * 输出轴直连，逆时针转动时反馈增加。由右侧实测姿态推得车头反馈 +180°。 */
+/* 实测 look 位达妙反馈 +90°，相机标定在云台左侧约 0.178 m，机械臂朝车左 (+90°)。
+ * 输出轴直连，逆时针转动时反馈增加，故车头 0° 对应反馈 0°，ARM_YAW_ZERO_DEG = 0。 */
 #define ARM_YAW_RATIO        1.0f
-#define ARM_YAW_ZERO_DEG     (90.0f + 90.0f * ARM_YAW_RATIO)
+#define ARM_YAW_ZERO_DEG     0.0f
 #define ARM_YAW_SPEED_DPS    75.0f
 #define ARM_LOOK_YAW_SPEED_DPS 75.0f
 #define ARM_LOOK_READY_MS    1200u
@@ -72,7 +72,8 @@ extern ArmAxis lift, reach;
 #define ARM_TRAY_DROP_YAW_DEG   (-118.2f)
 #define ARM_TRAY_BASE_Z_MM      115.66f  /* (128121 - 33375) * 80 / 65536 */
 
-/* 实测固定拍照位：X=44626（第一段）、Z=58475（第一段）、达妙=+90°。 */
+/* 实测固定拍照位：X=44626（第一段）、Z=58475（第一段）、达妙=+90°（朝车左）。
+ * 该反馈角与车体相对角一致，PrepareObservation 直接使用原始反馈角。 */
 #define ARM_LOOK_X_PHASE        44626
 #define ARM_LOOK_Z_PHASE        58475
 #define ARM_LOOK_X_POS          (65536 + ARM_LOOK_X_PHASE)       /* 110162 */

@@ -106,7 +106,11 @@ static inline bool ArmPhaseTargetAllowed(uint8_t id, uint16_t phase)
 }
 
 /* 上电配对：驱动器 0x36 零点在 Z 轴底部停靠处。
- * 结合 0x36 计数和 0x31 相位选出离底部端点最近的合法圈次。 */
+ * 结合 0x36 计数和 0x31 相位选出离底部端点最近的合法圈次。
+ * 只接受底部停靠附近的圈次：若驱动器断电清零时 Z 没落到底（或主控在抬高姿态复位），
+ * 同一相位还对应高 80 mm 的圈次，会把当前高度误认成低 80 mm，随后向 159 mm 抬升
+ * 时顶到上机械限位。此时候选偏移远离 ARM_Z_MIN_POS，直接拒绝配对等人工降到底。 */
+#define ARM_Z_CAD_PAIR_TOL 4096
 static inline bool ArmCadPosition(uint8_t id, int32_t phase, int64_t counts, int32_t *position)
 {
     if (id != ROBOT_Z_ID) return ArmPhasePosition(id, phase, position);
@@ -116,6 +120,7 @@ static inline bool ArmCadPosition(uint8_t id, int32_t phase, int64_t counts, int
     int64_t lower = (int64_t)ARM_Z_MIN_POS - ArmParkMargin(ROBOT_Z_ID);
     int64_t upper = ArmTravelMax(id);
     int64_t chosen = 0;
+    int64_t best = 0;
     bool found = false;
     for (int turn = -1; turn <= 2; ++turn)
     {
@@ -123,15 +128,14 @@ static inline bool ArmCadPosition(uint8_t id, int32_t phase, int64_t counts, int
         if (offset < lower || offset > upper) continue;
         int64_t distance = offset - ARM_Z_MIN_POS;
         if (distance < 0) distance = -distance;
-        int64_t best = chosen - ARM_Z_MIN_POS;
-        if (best < 0) best = -best;
         if (!found || distance < best)
         {
             chosen = offset;
+            best = distance;
             found = true;
         }
     }
-    if (!found) return false;
+    if (!found || best > ARM_Z_CAD_PAIR_TOL) return false;
     int64_t pos = counts + chosen;
     if (!ArmPositionAllowed(id, pos, 0)) return false;
     if (position) *position = (int32_t)pos;

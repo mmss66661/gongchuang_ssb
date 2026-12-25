@@ -155,11 +155,16 @@ const char *Operator_PlaneFeedback(uint16_t *x, uint16_t *z, int32_t *yawMilliDe
     return PlanePoseInRange(pose) ? NULL : "axis_out_of_range";
 }
 
-static bool RawPhaseNear(uint16_t a, uint16_t b)
+static bool RawPhaseWithin(uint16_t a, uint16_t b, int tolerance)
 {
     uint16_t difference = a - b;
-    return difference <= ARM_POINT_TOL ||
-           difference >= ZDT_POSITION_COUNTS_PER_REV - ARM_POINT_TOL;
+    return difference <= (uint16_t)tolerance ||
+           difference >= ZDT_POSITION_COUNTS_PER_REV - (uint16_t)tolerance;
+}
+
+static bool RawPhaseNear(uint16_t a, uint16_t b)
+{
+    return RawPhaseWithin(a, b, ARM_POINT_TOL);
 }
 
 /* 机械端点约束移动。原位张爪只核对姿态保持静止，执行期间不给轴发送控制指令。 */
@@ -178,7 +183,8 @@ static const char *CheckStillOpen(CameraPose target)
 static bool AtObservation(CameraPose current)
 {
     CameraPose prior = observation.pose;
-    return RawPhaseNear(current.x, prior.x) && RawPhaseNear(current.z, prior.z) &&
+    return RawPhaseWithin(current.x, prior.x, ARM_LOOK_TOL) &&
+           RawPhaseWithin(current.z, prior.z, ARM_LOOK_TOL) &&
            fabsf(remainderf(current.yawDeg - prior.yawDeg, 360.0f)) <= ARM_YAW_TOL_DEG;
 }
 

@@ -210,6 +210,9 @@ static void CheckLimits(void)
     assert(ArmCadPosition(ROBOT_Z_ID,29553,-571,&position) && position==29553);
     assert(ArmCadPosition(ROBOT_Z_ID,62585,96671,&position) && position==128121);
     assert(ArmCadPosition(ROBOT_Z_ID,9600,109222,&position) && position==140672);
+    /* 抬高姿态且 0x36 计数被清零时，同相位的 80 mm 低圈次远离底部，拒绝配对。 */
+    assert(!ArmCadPosition(ROBOT_Z_ID,8217,0,&position));
+    assert(!ArmCadPosition(ROBOT_Z_ID,8000,0,&position));
     ArmEncoder_SetReference(ROBOT_Z_ID,31450);
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID,-1905,29545));
     assert(!ArmEncoder_Pulses(ROBOT_Z_ID,0,&pulses));
@@ -593,8 +596,9 @@ static void CheckAutoCadTransfer(void)
 
 int main(void){
 #ifndef TEST_GEOMETRY
-    /* look 位朝车左 (+90°) 对应达妙反馈 +90°：车头反馈 0°，零角为 0。测试几何另用虚拟坐标。 */
-    assert(fabsf(ARM_YAW_ZERO_DEG)<.01f);
+    /* look 位反馈 +90° 时机械臂朝车右（云台系 -90°），车头 0° 对应反馈约 179.1°。
+     * 测试几何另用虚拟坐标（host_hal.h 覆盖为 -180°）。 */
+    assert(fabsf(ARM_YAW_ZERO_DEG - 179.1f) < .01f);
     assert(ARM_YAW_RATIO>0);
 #endif
     buttons=128;

@@ -31,10 +31,12 @@ extern ArmAxis lift, reach;
 #define ARM_LIFT_DEFAULT  {ROBOT_Z_ID, GEO_Z_MM_PER_REV, NAN, NAN, NAN, 60}
 #define ARM_REACH_DEFAULT {ROBOT_X_ID, GEO_X_MM_PER_REV, NAN, NAN, NAN, 60}
 
-/* 实测 look 位达妙反馈 +90°，相机标定在云台左侧约 0.178 m，机械臂朝车左 (+90°)。
- * 输出轴直连，逆时针转动时反馈增加，故车头 0° 对应反馈 0°，ARM_YAW_ZERO_DEG = 0。 */
+/* 实测 look 位达妙反馈 +90° 时机械臂朝车右（云台系 -90°，相机在云台右侧约 0.142 m）。
+ * 三环标定（60°~120° 五姿态相机轨迹拟合，残差 1.1 mm）得相机方向 = 反馈角 - 175.2°，
+ * 再扣相机/夹爪侧偏 4.1° 得机架朝向 = 反馈角 - 179.3°；旧示教“夹爪朝车右时反馈 +90°”
+ * 亦对应零角 180°。输出轴直连，逆时针转动时反馈增加，故车头 0° 对应反馈约 179.1°。 */
 #define ARM_YAW_RATIO        1.0f
-#define ARM_YAW_ZERO_DEG     0.0f
+#define ARM_YAW_ZERO_DEG     179.1f
 #define ARM_YAW_SPEED_DPS    75.0f
 #define ARM_LOOK_YAW_SPEED_DPS 75.0f
 #define ARM_LOOK_READY_MS    1200u
@@ -72,12 +74,14 @@ extern ArmAxis lift, reach;
 #define ARM_TRAY_DROP_YAW_DEG   (-118.2f)
 #define ARM_TRAY_BASE_Z_MM      115.66f  /* (128121 - 33375) * 80 / 65536 */
 
-/* 实测固定拍照位：X=44626（第一段）、Z=58475（第一段）、达妙=+90°（朝车左）。
- * 该反馈角与车体相对角一致，PrepareObservation 直接使用原始反馈角。 */
+/* 固定拍照位：X=44626（第一段）、Z=33899（第二段，展开 99435）、达妙=+90°。
+ * 原 Z=58475（高度 60.64 mm）时停车半径 0.19 m 下三环 0.30 m 跨度顶满画面、
+ * 外环被裁切；抬到 110.66 mm（+50 mm）后相机离环面约 0.286 m，三环完整入画。
+ * 达妙反馈角是原始反馈角，PrepareObservation 直接使用，不经过 ARM_YAW_ZERO_DEG。 */
 #define ARM_LOOK_X_PHASE        44626
-#define ARM_LOOK_Z_PHASE        58475
+#define ARM_LOOK_Z_PHASE        33899
 #define ARM_LOOK_X_POS          (65536 + ARM_LOOK_X_PHASE)       /* 110162 */
-#define ARM_LOOK_Z_POS          ARM_LOOK_Z_PHASE                 /*  58475 */
+#define ARM_LOOK_Z_POS          (65536 + ARM_LOOK_Z_PHASE)       /*  99435 */
 #define ARM_LOOK_YAW_DEG        90.0f
 
 /* 避障高度与收臂半径。159.0 mm 对应实测地面基准上的顶段 8000（展开 139072，比放料位高 13.37 mm）。 */
@@ -128,6 +132,11 @@ typedef struct
     uint16_t x, z;
     float yawDeg;
 } CameraPose;
+/* 到位/复核计数容差：约 X 0.24 mm、Z 0.16 mm。原 64 计数（Z 0.08 mm）
+ * 因 0x36 与 0x31 的配对量化误差，偶尔在 Z 目标差 70 计数时报 look_not_reached。 */
 #define ARM_POINT_TOL             64
+/* look 位最终复核容差单独放宽：0x36/0x31 配对存在少量量化误差，
+ * Z 实测差 70 余计数（约 0.09 mm）时原 64 计数会偶发 look_not_reached。 */
+#define ARM_LOOK_TOL              160
 
 #endif

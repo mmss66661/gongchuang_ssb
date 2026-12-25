@@ -608,7 +608,8 @@ int main(void){
     driveReadyMs=tick+1600;
     send("{\"t\":\"move\",\"id\":4,\"x\":1.9,\"y\":0}\n",240);
     assert(!displayedHostOnline && drivePending && stops==stopped && !*tx);
-    poll(140);
+    /* 到位后还要等 300ms 停稳确认才回报 move_done，多给一个巡检周期。 */
+    poll(170);
     expect("move_done");expect("\"ok\":true");assert(rpm==74&&queued[1]==25465);
     driveReadyMs=tick+9000;
     send("{\"t\":\"move\",\"id\":7,\"x\":0.1,\"y\":0}\n",1600);

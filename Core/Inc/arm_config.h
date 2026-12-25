@@ -89,12 +89,14 @@ extern ArmAxis lift, reach;
 /* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度（相对地面抓持点），单位 mm。 */
 static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, ARM_TRAY_BASE_Z_MM};
 
-/* PB6 按夹爪开度发指令，角度增大时脉宽减小。两端为实测，半开取脉宽中点。 */
+/* PB6 按夹爪开度发指令，角度增大时脉宽减小。两端为实测，半开取脉宽中点。
+ * 实测张开位为 180°（1155 us）；look 位需要再张开 15° 让开相机视野，
+ * 上限放宽到 195°（按同一斜率约 1073 us），180° 及以下的标定脉宽不变。 */
 #define ARM_GRIP_OPEN_US        1155u
 #define ARM_GRIP_PARTIAL_US     1644u
 #define ARM_GRIP_CLOSE_US       2133u
-#define ARM_GRIP_MAX_DEG         180u
-#define ARM_GRIP_HALF_DEG        (ARM_GRIP_MAX_DEG / 2u)
+#define ARM_GRIP_HALF_DEG        90u
+#define ARM_GRIP_MAX_DEG        195u
 #if ARM_GRIP_OPEN_US >= ARM_GRIP_PARTIAL_US || ARM_GRIP_PARTIAL_US >= ARM_GRIP_CLOSE_US
 #error "Gripper pulse widths must increase from open to closed"
 #endif

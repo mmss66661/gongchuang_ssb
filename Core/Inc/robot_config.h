@@ -45,6 +45,6 @@
 /* 留出停机和回包时间，上位机分别在 8 s / 25 s 超时。 */
 #define ROBOT_DRIVE_TIMEOUT_MS    7800u
 #define ROBOT_OPERATOR_TIMEOUT_MS 24800u
-#define ROBOT_ARM_MOVE_TIMEOUT_MS 4800u  /* 上位机 55 号动作等待 5 秒 */
+#define ROBOT_ARM_MOVE_TIMEOUT_MS 9800u  /* 上位机 55 号动作等待 10 秒；满行程回 look 约 6 秒 */
 
 #endif

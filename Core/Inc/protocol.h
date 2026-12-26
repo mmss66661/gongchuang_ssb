@@ -14,7 +14,7 @@ typedef enum
 typedef enum
 {
     OP_FETCH = 51, OP_PLACE = 52, OP_RETRIEVE = 53, OP_STACK = 54, OP_MOVE = 55,
-    OP_PLANE_ALIGN = 56, OP_PLANE_OPEN = 57
+    OP_PLANE_ALIGN = 56, OP_PLANE_OPEN = 57, OP_PLANE_CLOSE = 58
 } OperatorCode;
 
 typedef struct

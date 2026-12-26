@@ -381,6 +381,21 @@ static void CheckPlanarArm(void)
            liftMoves==savedLift && wheelMoves==savedWheels && trayMoves==savedTray &&
            phase[ROBOT_X_ID]==40285 && phase[ROBOT_Z_ID]==35085);
 
+    /* 58 原位夹紧与 57 张爪对称：只在静止且姿态一致时动夹爪舵机。 */
+    savedServo=servo;
+    savedJog=jog;
+    send("{\"t\":\"actuate\",\"id\":134,\"mech\":5,\"code\":58,\"params\":{\"x\":40485,\"y\":101.9,\"z\":35085}}\n",4);
+    expect("arm_not_stationary");
+    assert(servo==savedServo && jog==savedJog);
+    send("{\"t\":\"actuate\",\"id\":135,\"mech\":5,\"code\":58,\"params\":{\"x\":40285,\"y\":101.9,\"z\":35085}}\n",20);
+    expect("gripper_close");
+    expect("\"holding\":false");
+    assert(servo==savedServo+1 && jog==savedJog && stops==savedStops &&
+           liftMoves==savedLift && wheelMoves==savedWheels && trayMoves==savedTray &&
+           phase[ROBOT_X_ID]==40285 && phase[ROBOT_Z_ID]==35085);
+    send("{\"t\":\"stop\",\"id\":136,\"mech\":5}\n",3);
+    expect("stop_done");
+
     /* 实机从 64165 指向 63550，曾因到达 63519 时超过脉冲预计点而误停。 */
     phase[ROBOT_X_ID]=64165;
     xJogBias=-73;
@@ -656,7 +671,7 @@ int main(void){
     motorStatus[ROBOT_X_ID]|=ZDT_STATUS_STALL_PROTECTION;
     poll(12);send(LOOK,2);expect("axis_stall");
     motorStatus[ROBOT_X_ID]=0;
-    send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":58,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
+    send("{\"t\":\"actuate\",\"id\":6,\"mech\":5,\"code\":59,\"params\":{\"x\":0,\"y\":0,\"z\":0}}\n",2);
     expect("invalid_request");
     send(FETCH,1);expect("arm_uncalibrated");
 #ifdef TEST_GEOMETRY

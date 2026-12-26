@@ -289,7 +289,7 @@ bool Protocol_Parse(char *line, Request *req)
             req->y = f[PY].number;
             req->z = f[PZ].number;
             if (!f[MECH].isInteger || req->mech != ROBOT_OPERATOR_ID ||
-                !f[CODE].isInteger || req->code < OP_FETCH || req->code > OP_PLANE_OPEN ||
+                !f[CODE].isInteger || req->code < OP_FETCH || req->code > OP_PLANE_CLOSE ||
                 !f[PX].isNumber || !f[PY].isNumber || !f[PZ].isNumber) return false;
             if (req->code >= OP_PLANE_ALIGN)
                 return f[PX].isInteger && f[PX].integer <= UINT16_MAX &&

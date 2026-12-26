@@ -477,6 +477,7 @@ static void PollTransfer(void)
         const char *stage = active.transfer.look ? "look" : "moved";
         if (active.transfer.code == OP_PLANE_ALIGN) stage = "plane_aligned";
         if (active.transfer.code == OP_PLANE_OPEN) stage = "gripper_open";
+        if (active.transfer.code == OP_PLANE_CLOSE) stage = "gripper_close";
         char data[56];
         snprintf(data, sizeof(data), "\"stage\":\"%s\",\"holding\":%s", stage,
                  Operator_Holding() ? "true" : "false");

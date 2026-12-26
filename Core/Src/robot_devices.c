@@ -276,11 +276,14 @@ static bool PlaneAligned(CameraPose current, CameraPose target)
 static const char *PreparePlane(const Transfer *job)
 {
     CameraPose target = {.x=(uint16_t)job->x, .z=(uint16_t)job->baseZ, .yawDeg=job->y};
-    if (job->code == OP_PLANE_OPEN && !arm.holding)
+    /* 57 原位张爪、58 原位夹紧：只在静止且姿态与给定值一致时动夹爪舵机，
+     * 不改变 X/Z/达妙位置。先发机构 5 的 stop 清掉保持状态（与 57 张爪一致）。 */
+    if ((job->code == OP_PLANE_OPEN || job->code == OP_PLANE_CLOSE) && !arm.holding)
     {
         const char *error = CheckStillOpen(target);
         if (error) return error;
-        if (!Servo_InRange(SERVO_GRIP, CalibrationStore_GetAngle(GRIP_OPEN)))
+        ServoPoint grip = job->code == OP_PLANE_CLOSE ? GRIP_CLOSE : GRIP_OPEN;
+        if (!Servo_InRange(SERVO_GRIP, CalibrationStore_GetAngle(grip)))
             return "gripper_uncalibrated";
         arm.camera = target;
         arm.openOnly = true;
@@ -288,6 +291,7 @@ static const char *PreparePlane(const Transfer *job)
         arm.servoWaiting = false;
         return NULL;
     }
+    if (job->code == OP_PLANE_CLOSE) return "plane_busy";
     CameraPose current;
     const char *error = ReadPlanePose(&current);
     if (error) return error;
@@ -962,7 +966,7 @@ static HAL_StatusTypeDef MovePlane(OperatorCode code, const char **reason)
     {
         const char *error = CheckStillOpen(arm.camera);
         if (error) return Fail(reason, error);
-        status = MoveServo(GRIP_OPEN, reason);
+        status = MoveServo(code == OP_PLANE_CLOSE ? GRIP_CLOSE : GRIP_OPEN, reason);
         if (status == HAL_OK) arm.openOnly = arm.active = false;
         return status;
     }

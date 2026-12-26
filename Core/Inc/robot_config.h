@@ -45,6 +45,8 @@
 /* 留出停机和回包时间，上位机分别在 8 s / 25 s 超时。 */
 #define ROBOT_DRIVE_TIMEOUT_MS    7800u
 #define ROBOT_OPERATOR_TIMEOUT_MS 24800u
-#define ROBOT_ARM_MOVE_TIMEOUT_MS 9800u  /* 上位机 55 号动作等待 10 秒；满行程回 look 约 6 秒 */
+/* 上位机 55 号动作等待 20 秒；首次回 look 要抬升、收臂、回转、伸出、下降并复核，
+ * 实测满行程超过 10 秒，固件留出 0.2 s 停机和回包时间。 */
+#define ROBOT_ARM_MOVE_TIMEOUT_MS 19800u
 
 #endif

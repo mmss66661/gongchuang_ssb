@@ -450,7 +450,9 @@ static void HandleCalx(const Request *request)
         axis.mmPerRev = fit.mmPerRev;
         axis.zeroMm = fit.interceptMm;
         if (axis.rpm == 0u) axis.rpm = 60u;
-        if (!Calibration_ApplyXLimit(&axis, xLimit.outerCounts, xLimit.outerPhase, true))
+        if (!Calibration_ApplyXLimit(&axis,
+                                     xLimit.innerCounts, xLimit.innerPhase,
+                                     xLimit.outerCounts, xLimit.outerPhase, true))
         {
             CalxFail(id, "save_failed");
             return;

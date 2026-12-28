@@ -93,7 +93,12 @@ bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position)
     int64_t pos = counts + sample->offset;
     if (!ArmPhaseMatches(pos, (uint16_t)((uint32_t)position & 0xFFFFu), ARM_POINT_TOL))
         return false;
-    return ArmPositionAllowed(id, pos, 0);
+    if (ArmPositionAllowed(id, pos, 0)) return true;
+    if (id != ROBOT_X_ID) return false;
+    /* X 轴硬限位标定后停在内/外端时，位置会越过固定软限位约 2~3 mm。 */
+    const int64_t hardMargin = 4096;
+    return pos >= (int64_t)ArmTravelMin(id) - hardMargin &&
+           pos <= (int64_t)ArmTravelMax(id) + hardMargin;
 }
 
 bool ArmEncoder_CoordinateAt(const ArmAxis *axis, int32_t position, float *mm)

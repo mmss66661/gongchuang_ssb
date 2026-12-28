@@ -96,22 +96,32 @@ void Calibration_Init(void)
     keys.locked = true; /* 上电后必须先松开全部按键。 */
 }
 
-static bool XPhasePosition(uint16_t phase, int32_t *position)
+/* 硬限位会越过固定软限位几毫米，此时单圈相位可能落到旧的分界另一侧。
+ * 用内端硬限位（紧邻 look 位）和当前 0x36 计数关系选 look 位所在圈次，
+ * 得到两者共用的参考偏移：position = counts + offset。 */
+static bool XLimitOffset(int64_t counts, uint16_t phase, int64_t *offset)
 {
-    if (ArmPhasePosition(ROBOT_X_ID, phase, position)) return true;
+    int64_t c = ((int64_t)phase - counts) % (int64_t)ZDT_POSITION_COUNTS_PER_REV;
+    if (c < 0) c += ZDT_POSITION_COUNTS_PER_REV;
+    int64_t base = (int64_t)ARM_LOOK_X_PHASE - c;
+    int64_t best = base;
+    int64_t bestDistance = llabs(best - counts);
     for (int k = -2; k <= 2; ++k)
     {
-        int32_t candidate = (int32_t)phase + k * (int32_t)ZDT_POSITION_COUNTS_PER_REV;
-        if (ArmPositionAllowed(ROBOT_X_ID, candidate, 0))
+        int64_t candidate = base + (int64_t)k * (int64_t)ZDT_POSITION_COUNTS_PER_REV;
+        int64_t distance = llabs(candidate - counts);
+        if (distance < bestDistance)
         {
-            *position = candidate;
-            return true;
+            best = candidate;
+            bestDistance = distance;
         }
     }
-    return false;
+    if (bestDistance > 16384) return false;
+    *offset = (int64_t)ARM_LOOK_X_POS - best;
+    return true;
 }
 
-static bool ApplyXAxis(const ArmAxis *axis, int64_t counts, uint16_t phase, bool save)
+static bool ApplyXAxis(const ArmAxis *axis, int64_t counts, int64_t offset, bool save)
 {
     if (!axis || axis->address != ROBOT_X_ID ||
         !isfinite(axis->minMm) || !isfinite(axis->maxMm) ||
@@ -119,14 +129,12 @@ static bool ApplyXAxis(const ArmAxis *axis, int64_t counts, uint16_t phase, bool
         !isfinite(axis->mmPerRev) || axis->mmPerRev == 0.0f ||
         !isfinite(axis->zeroMm))
         return false;
-    int32_t position;
-    if (!XPhasePosition(phase, &position)) return false;
     if (save && !CalibrationStore_SaveLimitX(axis)) return false;
     ArmAxis next = *axis;
     next.rpm = next.rpm > 0 ? next.rpm : 60u;
     reach = next;
     savedReach = next;
-    ArmEncoder_SetReference(ROBOT_X_ID, (int64_t)position - counts);
+    ArmEncoder_SetReference(ROBOT_X_ID, offset);
     referenced |= 1u << ROBOT_X_ID;
     autoCadAxes &= ~(1u << ROBOT_X_ID);
     limitXSaved = true;
@@ -138,9 +146,20 @@ bool Calibration_XLimitSaved(void)
     return limitXSaved;
 }
 
-bool Calibration_ApplyXLimit(const ArmAxis *axis, int64_t counts, uint16_t phase, bool save)
+bool Calibration_ApplyXLimit(const ArmAxis *axis,
+                             int64_t innerCounts, uint16_t innerPhase,
+                             int64_t outerCounts, uint16_t outerPhase, bool save)
 {
-    return ApplyXAxis(axis, counts, phase, save);
+    int64_t offset;
+    if (!XLimitOffset(innerCounts, innerPhase, &offset)) return false;
+    int64_t innerPosition = innerCounts + offset;
+    int64_t outerPosition = outerCounts + offset;
+    if (!(innerPosition > outerPosition) ||
+        outerPosition < (int64_t)ArmTravelMin(ROBOT_X_ID) - 16384 ||
+        innerPosition > (int64_t)ArmTravelMax(ROBOT_X_ID) + 16384 ||
+        !ArmPhaseMatches(outerPosition, outerPhase, ARM_POINT_TOL))
+        return false;
+    return ApplyXAxis(axis, innerCounts, offset, save);
 }
 
 bool Calibration_AlignSavedXLimit(int64_t counts, uint16_t phase)
@@ -149,12 +168,14 @@ bool Calibration_AlignSavedXLimit(int64_t counts, uint16_t phase)
         !isfinite(savedReach.maxMm) || !isfinite(savedReach.mmPerRev) ||
         savedReach.mmPerRev == 0.0f)
         return false;
+    int64_t offset;
+    if (!XLimitOffset(counts, phase, &offset)) return false;
     float sInner = ArmMotorCoordinate(ROBOT_X_ID, savedReach.minMm);
     if (!isfinite(sInner)) return false;
     ArmAxis axis = savedReach;
     axis.zeroMm = sInner - (float)counts * axis.mmPerRev /
                   (float)ZDT_POSITION_COUNTS_PER_REV;
-    return ApplyXAxis(&axis, counts, phase, false);
+    return ApplyXAxis(&axis, counts, offset, false);
 }
 
 static void Page(CalPage page)

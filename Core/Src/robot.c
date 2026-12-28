@@ -297,10 +297,49 @@ static bool CalxRadiusValid(float mm, float *radius)
     return true;
 }
 
-static void CalxJsonFloat(char *out, size_t size, float value)
+/* newlib-nano 未启用浮点 printf，JSON 小数用整数定点格式化。 */
+static void CalxJsonFixed(char *out, size_t size, float value, unsigned decimals)
 {
-    if (isfinite(value)) snprintf(out, size, "%.4f", value);
-    else snprintf(out, size, "null");
+    char text[48];
+    int length;
+    if (!(value == value) || value > 1.0e9f || value < -1.0e9f)
+    {
+        snprintf(text, sizeof(text), "null");
+    }
+    else
+    {
+        if (decimals > 8u) decimals = 8u;
+        unsigned long scale = 1u;
+        for (unsigned i = 0; i < decimals; ++i) scale *= 10u;
+        bool negative = value < 0.0f;
+        double magnitude = negative ? -(double)value : (double)value;
+        unsigned long long scaled = (unsigned long long)(magnitude * (double)scale + 0.5);
+        unsigned long whole = (unsigned long)(scaled / scale);
+        unsigned long frac = (unsigned long)(scaled % scale);
+        char digits[16];
+        int n = snprintf(digits, sizeof(digits), "%lu", frac);
+        if (n < 0) n = 0;
+        if (decimals == 0u)
+        {
+            snprintf(text, sizeof(text), "%s%lu", negative ? "-" : "", whole);
+        }
+        else
+        {
+            char fracText[16];
+            unsigned pos = 0;
+            for (unsigned i = (unsigned)n; i < decimals && pos + 1u < sizeof(fracText); ++i)
+                fracText[pos++] = '0';
+            for (int i = 0; i < n && pos + 1u < sizeof(fracText); ++i)
+                fracText[pos++] = digits[i];
+            fracText[pos] = '\0';
+            snprintf(text, sizeof(text), "%s%lu.%s", negative ? "-" : "", whole, fracText);
+        }
+    }
+    length = (int)strlen(text);
+    if (size == 0u) return;
+    size_t copy = (size_t)length < size ? (size_t)length : size - 1u;
+    memcpy(out, text, copy);
+    out[copy] = '\0';
 }
 
 static void HandleCalx(const Request *request)
@@ -363,9 +402,10 @@ static void HandleCalx(const Request *request)
         }
         xLimit.innerMm = radius;
         xLimit.outerValid = false;
-        char data[160];
-        snprintf(data, sizeof(data), "\"op\":\"set_in\",\"inner_mm\":%.4f,\"counts\":%ld,\"phase\":%u",
-                 (double)radius, (long)xLimit.innerCounts, (unsigned)xLimit.innerPhase);
+        char mmBuf[24], data[160];
+        CalxJsonFixed(mmBuf, sizeof(mmBuf), radius, 4u);
+        snprintf(data, sizeof(data), "\"op\":\"set_in\",\"inner_mm\":%s,\"counts\":%ld,\"phase\":%u",
+                 mmBuf, (long)xLimit.innerCounts, (unsigned)xLimit.innerPhase);
         Send("calx_done", &id, true, data);
         return;
     }
@@ -416,11 +456,15 @@ static void HandleCalx(const Request *request)
             return;
         }
         xLimit.outerMm = rOut;
-        char data[224];
+        char inBuf[24], outBuf[24], scaleBuf[24], zeroBuf[24], data[224];
+        CalxJsonFixed(inBuf, sizeof(inBuf), rIn, 4u);
+        CalxJsonFixed(outBuf, sizeof(outBuf), rOut, 4u);
+        CalxJsonFixed(scaleBuf, sizeof(scaleBuf), fit.mmPerRev, 5u);
+        CalxJsonFixed(zeroBuf, sizeof(zeroBuf), fit.interceptMm, 5u);
         snprintf(data, sizeof(data),
-                 "\"op\":\"set_out\",\"min_mm\":%.4f,\"max_mm\":%.4f,"
-                 "\"mm_per_rev\":%.5f,\"zero_mm\":%.5f",
-                 (double)rIn, (double)rOut, (double)fit.mmPerRev, (double)fit.interceptMm);
+                 "\"op\":\"set_out\",\"min_mm\":%s,\"max_mm\":%s,"
+                 "\"mm_per_rev\":%s,\"zero_mm\":%s",
+                 inBuf, outBuf, scaleBuf, zeroBuf);
         Send("calx_done", &id, true, data);
         return;
     }
@@ -428,10 +472,10 @@ static void HandleCalx(const Request *request)
     {
         if (xLimit.active) { CalxFail(id, "busy"); return; }
         char minBuf[24], maxBuf[24], scaleBuf[24], zeroBuf[24];
-        CalxJsonFloat(minBuf, sizeof(minBuf), reach.minMm);
-        CalxJsonFloat(maxBuf, sizeof(maxBuf), reach.maxMm);
-        CalxJsonFloat(scaleBuf, sizeof(scaleBuf), reach.mmPerRev);
-        CalxJsonFloat(zeroBuf, sizeof(zeroBuf), reach.zeroMm);
+        CalxJsonFixed(minBuf, sizeof(minBuf), reach.minMm, 3u);
+        CalxJsonFixed(maxBuf, sizeof(maxBuf), reach.maxMm, 3u);
+        CalxJsonFixed(scaleBuf, sizeof(scaleBuf), reach.mmPerRev, 4u);
+        CalxJsonFixed(zeroBuf, sizeof(zeroBuf), reach.zeroMm, 4u);
         char data[256];
         snprintf(data, sizeof(data),
                  "\"op\":\"status\",\"has_saved\":%s,\"aligned\":%s,"

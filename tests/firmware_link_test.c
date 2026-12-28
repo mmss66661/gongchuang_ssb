@@ -693,6 +693,11 @@ static void CheckXLimitCalibration(void)
     xLimitMotion = true;
     Calibration_Init();
 
+    send("{\"t\":\"calx\",\"id\":299,\"op\":\"status\"}\n", 2);
+    expect("\"op\":\"status\"");
+    expect("\"has_saved\":false");
+    expect("\"min_mm\":null");
+
     /* 上电先用内端回零，再输入两端实测半径并保存。 */
     send("{\"t\":\"calx\",\"id\":300,\"op\":\"home_in\"}\n", 1);
     poll(220);

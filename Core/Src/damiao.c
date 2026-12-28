@@ -8,13 +8,16 @@
 #define DM_REG_PMAX 0x15u
 #define DM_POS_VEL 2u
 #define DM_CONTROL_ID (0x100u + ROBOT_DM_ID)
+/* 失能帧可能因驱动器保护/总线掉线收不到 state=0 回包；
+ * 有限等待后退出 stopping，恢复状态和寄存器轮询，避免永久假死。 */
+#define DM_STOP_TIMEOUT_MS 500u
 
 _Static_assert(ROBOT_DM_ID > 0 && ROBOT_DM_ID <= 15, "Feedback contains a 4-bit motor ID");
 _Static_assert(ROBOT_DM_MASTER_ID <= 0x7ff, "Expected a standard CAN master ID");
 _Static_assert(sizeof(float) == 4, "DM position/velocity requires float32");
 
 static DmFeedback feedback;
-static uint32_t feedbackMs, queryMs, controlMs;
+static uint32_t feedbackMs, queryMs, controlMs, stoppingMs;
 static uint16_t rawPosition;
 static uint8_t queryIndex;
 static bool started, driving, stopping;
@@ -118,6 +121,12 @@ void DM_Poll(void)
     }
     if (stopping)
     {
+        if (now - stoppingMs >= DM_STOP_TIMEOUT_MS)
+        {
+            stopping = false;
+            queryMs = now;
+            return;
+        }
         if (now - queryMs >= 40u)
         {
             queryMs = now;
@@ -168,7 +177,8 @@ bool DM_Stop(void)
         return true;
     driving = false;
     stopping = true;
-    queryMs = HAL_GetTick();
+    stoppingMs = HAL_GetTick();
+    queryMs = stoppingMs;
     HAL_CAN_AbortTxRequest(&hcan1, CAN_TX_MAILBOX0 | CAN_TX_MAILBOX1 | CAN_TX_MAILBOX2);
     return Special(0xfd);
 }

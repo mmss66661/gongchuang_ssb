@@ -408,6 +408,9 @@ static void CheckPlanarArm(void)
     send("{\"t\":\"ping\",\"id\":78}\n",2);
     expect("\"plane\":{\"x\":40285,\"z\":35085,\"yaw_mdeg\":");
     expect("\"plane_error\":\"\"");
+    expect("\"dm_online\":true");
+    expect("\"dm_state\":");
+    expect("\"dm_bus_fault\":false");
     send("{\"t\":\"actuate\",\"id\":79,\"mech\":5,\"code\":56,\"params\":{\"x\":46500,\"y\":101.9,\"z\":35085}}\n",4);
     expect("plane_out_of_range");
     send("{\"t\":\"actuate\",\"id\":80,\"mech\":5,\"code\":57,\"params\":{\"x\":40285,\"y\":101.9,\"z\":35085}}\n",20);
@@ -800,14 +803,21 @@ static void CheckXLimitCalibration(void)
     expect("\"stalled\":true");
     assert(!ArmLimit_Active());
 
-    /* 保存过 Flash X 限位标定后，上电自动执行一次内端回零并对齐基准。 */
+    /* 保存过 Flash X 限位标定后，上电先自动升 Z 到 look 高度，再做 X 内端回零。 */
+    pairWhenIdle = true;
+    disabledAxes = (1u << ROBOT_X_ID) | (1u << ROBOT_Z_ID);
     counts[ROBOT_X_ID] = 35000;
     phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
-    motorStatus[ROBOT_X_ID] = 0;
+    counts[ROBOT_Z_ID] = 37963;
+    offsets[ROBOT_Z_ID] = 33300;
+    phase[ROBOT_Z_ID] = (uint16_t)(counts[ROBOT_Z_ID] + offsets[ROBOT_Z_ID]);
+    motorStatus[ROBOT_X_ID] = motorStatus[ROBOT_Z_ID] = 0;
     xLimitMotion = true;
     buttons = 0;
     Robot_Init();
     poll(2500);
+    assert(ArmEncoder_HasReference(ROBOT_Z_ID));
+    assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID, counts[ROBOT_Z_ID], ARM_LOOK_Z_POS));
     assert(ArmEncoder_HasReference(ROBOT_X_ID));
     assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, xInnerCounts,
                                        (uint16_t)(xInnerCounts + offsets[ROBOT_X_ID])));
@@ -818,12 +828,15 @@ static void CheckXLimitCalibration(void)
     expect("\"auto_home\":\"done\"");
 
     /* 自动回零期间 key_stop 能中止，且不向上位机发送 id=0 的 calx 回包。 */
+    disabledAxes = (1u << ROBOT_X_ID) | (1u << ROBOT_Z_ID);
     counts[ROBOT_X_ID] = 35000;
     phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
-    motorStatus[ROBOT_X_ID] = 0;
+    counts[ROBOT_Z_ID] = 37963;
+    phase[ROBOT_Z_ID] = (uint16_t)(counts[ROBOT_Z_ID] + offsets[ROBOT_Z_ID]);
+    motorStatus[ROBOT_X_ID] = motorStatus[ROBOT_Z_ID] = 0;
     tx[0] = 0;
     Robot_Init();
-    poll(260);
+    for (int i = 0; i < 1000 && !ArmLimit_Active(); ++i) poll(1);
     assert(ArmLimit_Active());
     buttons = 128;
     poll(2);
@@ -832,21 +845,28 @@ static void CheckXLimitCalibration(void)
     assert(!ArmEncoder_HasReference(ROBOT_X_ID));
     assert(!strstr(tx, "calx_done"));
 
-    /* 上电按住 K8 跳过自动回零。 */
+    /* 上电按住 K8 跳过整个自动准备阶段（Z 不升、X 不回零）。 */
     buttons = 128;
+    disabledAxes = (1u << ROBOT_X_ID) | (1u << ROBOT_Z_ID);
     counts[ROBOT_X_ID] = 35000;
     phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
-    motorStatus[ROBOT_X_ID] = 0;
+    counts[ROBOT_Z_ID] = 37963;
+    phase[ROBOT_Z_ID] = (uint16_t)(counts[ROBOT_Z_ID] + offsets[ROBOT_Z_ID]);
+    motorStatus[ROBOT_X_ID] = motorStatus[ROBOT_Z_ID] = 0;
+    unsigned beforeLift = liftMoves;
     Robot_Init();
     poll(300);
     buttons = 0;
     poll(20);
+    assert(liftMoves == beforeLift);
     assert(!ArmEncoder_HasReference(ROBOT_X_ID));
+    assert(!ArmEncoder_HasReference(ROBOT_Z_ID));
     send("{\"t\":\"calx\",\"id\":310,\"op\":\"status\"}\n", 2);
     expect("\"aligned\":false");
     expect("\"auto_home\":\"off\"");
 
-    motorStatus[ROBOT_X_ID] = 0;
+    pairWhenIdle = false;
+    motorStatus[ROBOT_X_ID] = motorStatus[ROBOT_Z_ID] = 0;
     xLimitMotion = false;
     savedLimitX = false;
 }

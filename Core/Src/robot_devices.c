@@ -651,6 +651,34 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
     return Fail(reason, status == HAL_TIMEOUT ? "axis_timeout" : "axis_uart");
 }
 
+/* 上电先单独把 Z 升到固定 look 高度；此时 X 尚未建立基准，不能走完整 look 动作。 */
+HAL_StatusTypeDef Operator_AutoLookZ(bool start, const char **reason)
+{
+    static float targetMm;
+    if (start)
+    {
+        if (!ArmEncoder_HasReference(ROBOT_Z_ID) || !isfinite(lift.zeroMm) ||
+            !ArmEncoder_CoordinateAt(&lift, ARM_LOOK_Z_POS, &targetMm))
+            return Fail(reason, "z_uncalibrated");
+        arm.phase = CHECK_AXIS;
+        arm.active = arm.holding = arm.plane = arm.openOnly = false;
+        arm.yawEnabled = arm.targetSent = arm.servoWaiting = false;
+        arm.localLook = false;
+        arm.zPositionValid = false;
+        arm.commandBias = 0.0f;
+        arm.corrections = 0;
+        arm.verified = 0;
+        arm.refRetry = false;
+        arm.lastPosition = 0;
+        arm.step = 0;
+        arm.waitMs = HAL_GetTick();
+        observation.returning = false;
+        return HAL_BUSY;
+    }
+    if (!isfinite(targetMm)) return Fail(reason, "z_uncalibrated");
+    return AxisMove(&lift, targetMm, reason);
+}
+
 /* 机械臂在升降和夹持过程中也要刷新已发出的角度，独立于串口轮询。 */
 const char *Operator_Service(void)
 {

@@ -34,6 +34,9 @@ const char *Operator_PlaneFeedback(uint16_t *x, uint16_t *z, int32_t *yawMilliDe
 HAL_StatusTypeDef Operator_Step(const Transfer *job, OperatorStage stage, const char **reason);
 /* 立即取消动作，清除驱动的子状态。HAL_ERROR 表示停机失败。 */
 HAL_StatusTypeDef Operator_Stop(void);
+/* 上电自动准备：只把 Z 轴升到固定 look 高度，供随后 X 轴内端回零避让。
+ * start=true 初始化并计算目标，之后重复调用推进；HAL_BUSY 等待，HAL_OK 到位。 */
+HAL_StatusTypeDef Operator_AutoLookZ(bool start, const char **reason);
 
 /* SPI1: SCK=PA5, MOSI=PA7, CS=PA4, RESET=PB0, DC=PB1。
  * Write 立即复制任务码。Poll 在整帧发完后返回 HAL_OK。 */

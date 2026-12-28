@@ -55,8 +55,16 @@ volatile uint8_t motorTestLastResult = 0u;
 
 /* X 轴两端硬限位标定（串口 calx）：低速探测到挡块后由上位机输入两端半径。 */
 #define ROBOT_X_LIMIT_TIMEOUT_MS 30000u
-/* 上电后等待总线初始化与 X 驱动器在线，再自动做一次内端回零。 */
+/* 上电后等待总线初始化与驱动器在线，先升 Z 到 look 高度，再自动做一次 X 内端回零。 */
 #define ROBOT_X_AUTO_HOME_DELAY_MS 1000u
+#define ROBOT_Z_AUTO_TIMEOUT_MS 20000u
+typedef enum
+{
+    AUTO_Z_OFF, AUTO_Z_DELAY, AUTO_Z_ENABLE, AUTO_Z_PAIR, AUTO_Z_RAISE,
+    AUTO_Z_DONE, AUTO_Z_FAILED
+} AutoZStage;
+static AutoZStage zAutoStage = AUTO_Z_OFF;
+static uint32_t zAutoStartedMs;
 static struct
 {
     bool active;
@@ -71,6 +79,20 @@ static struct
 } xLimit;
 static bool xAutoHomePending, xAutoHomeFailed;
 static uint32_t xAutoHomeSinceMs;
+
+static bool AutoSequenceActive(void)
+{
+    return zAutoStage == AUTO_Z_DELAY || zAutoStage == AUTO_Z_ENABLE ||
+           zAutoStage == AUTO_Z_PAIR || zAutoStage == AUTO_Z_RAISE;
+}
+
+static void FailAutoStart(void)
+{
+    if (zAutoStage == AUTO_Z_RAISE) ZDT_Stepper_Stop(ROBOT_Z_ID);
+    zAutoStage = AUTO_Z_FAILED;
+    xAutoHomePending = false;
+    xAutoHomeFailed = true;
+}
 
 /* 只记录已确认交接的物料。单机构 stop 不应清空已装车的物料。 */
 static struct
@@ -222,7 +244,16 @@ static bool Stop(uint32_t mech, const char *reason)
     bool ok = true;
     bool calx = xLimit.active;
     bool autoHome = calx && xLimit.autoHome;
-    if (!mech || mech == ROBOT_OPERATOR_ID) xAutoHomePending = false;
+    if (!mech || mech == ROBOT_OPERATOR_ID)
+    {
+        xAutoHomePending = false;
+        if (AutoSequenceActive())
+        {
+            if (zAutoStage == AUTO_Z_RAISE && ZDT_Stepper_Stop(ROBOT_Z_ID) != HAL_OK)
+                ok = false;
+            zAutoStage = AUTO_Z_OFF;
+        }
+    }
     if (calx && arm) ArmLimit_Abort();
     /* 0 号广播会影响同一总线的升降和伸缩轴。分机构停机时保护另一机构的事务。 */
     if (drive && (!mech || active.type != CMD_ACTUATE) && Chassis_Stop() != HAL_OK) ok = false;
@@ -252,7 +283,8 @@ static bool Stop(uint32_t mech, const char *reason)
 
 static bool HostControlsMotion(void)
 {
-    return active.type != CMD_UNKNOWN || Operator_Holding() || motorTest.active || xLimit.active;
+    return active.type != CMD_UNKNOWN || Operator_Holding() || motorTest.active ||
+           xLimit.active || zAutoStage == AUTO_Z_RAISE;
 }
 
 static void LinkFault(const char *reason)
@@ -547,19 +579,23 @@ static void Dispatch(const Request *request)
             int32_t yaw = INT32_MIN;
             char plane[80] = "null";
             const char *planeError = Operator_PlaneFeedback(&x, &z, &yaw);
+            DmFeedback dm = DM_Read();
             if (yaw != INT32_MIN)
                 snprintf(plane, sizeof(plane), "{\"x\":%u,\"z\":%u,\"yaw_mdeg\":%ld}",
                          (unsigned)x, (unsigned)z, (long)yaw);
             snprintf(data, sizeof(data), "\"count\":%u,\"head\":%u,\"last_id\":%lu,\"last_slot\":%u,"
                      "\"arm_calibrated\":%s,\"look_confirmed\":%s,\"holding\":%s,"
-                     "\"plane\":%s,\"plane_error\":\"%s\",\"reconcile\":%s",
+                     "\"plane\":%s,\"plane_error\":\"%s\",\"reconcile\":%s,"
+                     "\"dm_online\":%s,\"dm_state\":%u,\"dm_bus_fault\":%s",
                      (unsigned)deck.count, (unsigned)deck.head,
                      (unsigned long)deck.lastId, deck.lastSlot,
                      Operator_Calibrated() ? "true" : "false",
                      active.type == CMD_UNKNOWN && !Calibration_Active() && Operator_LookReady() ?
                          "true" : "false",
                      Operator_Holding() ? "true" : "false", plane, planeError ? planeError : "",
-                     deck.reconcile ? "true" : "false");
+                     deck.reconcile ? "true" : "false",
+                     dm.online ? "true" : "false", (unsigned)dm.state,
+                     dm.busFault ? "true" : "false");
             Send(kind, &request->id, true, data);
             return;
         }
@@ -629,7 +665,7 @@ static void Dispatch(const Request *request)
             Fail(request->type, request->id, "dispatch", "calibration_active");
             return;
         }
-        if (active.type != CMD_UNKNOWN || motorTest.active)
+        if (active.type != CMD_UNKNOWN || motorTest.active || AutoSequenceActive())
         {
             Fail(request->type, request->id, "dispatch", "busy");
             return;
@@ -645,7 +681,8 @@ static void Dispatch(const Request *request)
         motorTest.startCounts = 0;
         return;
     }
-    if (active.type != CMD_UNKNOWN || motorTest.active || xLimit.active)
+    if (active.type != CMD_UNKNOWN || motorTest.active || xLimit.active ||
+        AutoSequenceActive())
     {
         Fail(request->type, request->id, "dispatch", "busy");
         return;
@@ -798,8 +835,87 @@ static void PollTransfer(void)
     active.type = CMD_UNKNOWN;
 }
 
+/* 上电自动阶段：Z 先建基准并升到 look 高度，完成后才允许 X 内端回零。 */
+static void PollAutoStart(bool monitorBusy)
+{
+    if (!AutoSequenceActive()) return;
+    uint32_t now = HAL_GetTick();
+    if ((uint32_t)(now - zAutoStartedMs) >= ROBOT_Z_AUTO_TIMEOUT_MS)
+    {
+        FailAutoStart();
+        return;
+    }
+    switch (zAutoStage)
+    {
+        case AUTO_Z_DELAY:
+            if ((uint32_t)(now - zAutoStartedMs) >= ROBOT_X_AUTO_HOME_DELAY_MS &&
+                ZDT_GetFeedback(ROBOT_Z_ID).online)
+                zAutoStage = AUTO_Z_ENABLE;
+            break;
+        case AUTO_Z_ENABLE:
+        {
+            if (monitorBusy) return;
+            ZDT_Feedback fb = ZDT_GetFeedback(ROBOT_Z_ID);
+            if (!fb.online) return;
+            if (fb.flags & ZDT_STATUS_STALL_PROTECTION)
+            {
+                FailAutoStart();
+                return;
+            }
+            if (fb.flags & ZDT_STATUS_ENABLED)
+            {
+                zAutoStage = AUTO_Z_PAIR;
+                return;
+            }
+            HAL_StatusTypeDef status = ZDT_PollEnable(ROBOT_Z_ID);
+            if (status == HAL_BUSY) return;
+            if (status != HAL_OK)
+            {
+                FailAutoStart();
+                return;
+            }
+            zAutoStage = AUTO_Z_PAIR;
+            break;
+        }
+        case AUTO_Z_PAIR:
+            if (ArmEncoder_HasReference(ROBOT_Z_ID) && isfinite(lift.zeroMm))
+            {
+                if (monitorBusy) return;
+                const char *reason = NULL;
+                if (Operator_AutoLookZ(true, &reason) != HAL_BUSY)
+                {
+                    FailAutoStart();
+                    return;
+                }
+                zAutoStage = AUTO_Z_RAISE;
+            }
+            break;
+        case AUTO_Z_RAISE:
+        {
+            if (monitorBusy) return;
+            const char *reason = NULL;
+            HAL_StatusTypeDef status = Operator_AutoLookZ(false, &reason);
+            if (status == HAL_BUSY) return;
+            if (status == HAL_OK)
+            {
+                zAutoStage = AUTO_Z_DONE;
+                return;
+            }
+            FailAutoStart();
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 static void PollAction(bool monitorBusy)
 {
+    if (AutoSequenceActive())
+    {
+        PollAutoStart(monitorBusy);
+        return;
+    }
     if (xLimit.active)
     {
         if (HAL_GetTick() - xLimit.startedMs >= ROBOT_X_LIMIT_TIMEOUT_MS)
@@ -927,6 +1043,8 @@ void Robot_Init(void)
     xAutoHomePending = Calibration_XLimitSaved() && !ArmEncoder_HasReference(ROBOT_X_ID);
     xAutoHomeFailed = false;
     xAutoHomeSinceMs = HAL_GetTick();
+    zAutoStage = xAutoHomePending ? AUTO_Z_DELAY : AUTO_Z_OFF;
+    zAutoStartedMs = xAutoHomeSinceMs;
     HWT101_Reset();
     RobotUart_Init();
     DM_Init();
@@ -953,8 +1071,8 @@ void Robot_Poll(void)
     }
 
     DM_Poll();
-    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving || xLimit.active,
-                     HAL_GetTick());
+    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving ||
+                     xLimit.active || zAutoStage == AUTO_Z_RAISE, HAL_GetTick());
     /* 限制单轮工作量，连续输入时也能运行本地动作状态机。 */
     uint8_t byte;
     for (unsigned i = 0; i < 256 && RobotUart_Read(IMU_PORT, &byte); ++i)
@@ -965,15 +1083,22 @@ void Robot_Poll(void)
     {
         HostByte(byte);
     }
-    /* 有 Flash X 限位标定时，上电后自动向当前内端硬限位回零并建立本次上电基准。
-     * 按住 K8 跳过；回零期间暂停 ZDT 后台轮询，并拒绝普通动作（busy）。 */
+    /* 有 Flash X 限位标定时，上电自动先把 Z 升到 look 高度，再向 X 内端硬限位回零。
+     * 按住 K8 跳过整个自动阶段；回零期间暂停 ZDT 后台轮询并拒绝普通动作（busy）。 */
+    if (AutoSequenceActive() && (GPIO_ReadKeys() & (1u << 7)))
+    {
+        if (zAutoStage == AUTO_Z_RAISE) ZDT_Stepper_Stop(ROBOT_Z_ID);
+        zAutoStage = AUTO_Z_OFF;
+        xAutoHomePending = false;
+    }
     if (xAutoHomePending)
     {
         if (GPIO_ReadKeys() & (1u << 7))
         {
             xAutoHomePending = false;
         }
-        else if (!Calibration_Active() && active.type == CMD_UNKNOWN &&
+        else if (zAutoStage == AUTO_Z_DONE &&
+                 !Calibration_Active() && active.type == CMD_UNKNOWN &&
                  !motorTest.active && !xLimit.active && !Operator_Holding() &&
                  !ArmEncoder_HasReference(ROBOT_X_ID) &&
                  (uint32_t)(HAL_GetTick() - xAutoHomeSinceMs) >= ROBOT_X_AUTO_HOME_DELAY_MS &&

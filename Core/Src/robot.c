@@ -796,16 +796,19 @@ static void PollAction(bool monitorBusy)
                 xLimit.innerMm = reach.minMm;
             }
             snprintf(data, sizeof(data),
-                     "\"op\":\"home_in\",\"counts\":%ld,\"phase\":%u,\"aligned\":%s",
-                     (long)counts, (unsigned)phase, aligned ? "true" : "false");
+                     "\"op\":\"home_in\",\"counts\":%ld,\"phase\":%u,\"aligned\":%s,\"stalled\":%s",
+                     (long)counts, (unsigned)phase, aligned ? "true" : "false",
+                     ArmLimit_Stalled() ? "true" : "false");
         }
         else
         {
             xLimit.outerCounts = counts;
             xLimit.outerPhase = phase;
             xLimit.outerValid = true;
-            snprintf(data, sizeof(data), "\"op\":\"home_out\",\"counts\":%ld,\"phase\":%u",
-                     (long)counts, (unsigned)phase);
+            snprintf(data, sizeof(data),
+                     "\"op\":\"home_out\",\"counts\":%ld,\"phase\":%u,\"stalled\":%s",
+                     (long)counts, (unsigned)phase,
+                     ArmLimit_Stalled() ? "true" : "false");
         }
         Send("calx_done", &id, true, data);
         return;

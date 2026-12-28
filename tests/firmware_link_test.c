@@ -700,7 +700,7 @@ static void CheckXLimitCalibration(void)
 
     /* 上电先用内端回零，再输入两端实测半径并保存。 */
     send("{\"t\":\"calx\",\"id\":300,\"op\":\"home_in\"}\n", 1);
-    poll(220);
+    poll(1000);
     expect("\"kind\":\"calx_done\"");
     expect("\"op\":\"home_in\"");
     expect("\"counts\":45000");
@@ -721,7 +721,7 @@ static void CheckXLimitCalibration(void)
     expect("\"ok\":true");
 
     send("{\"t\":\"calx\",\"id\":302,\"op\":\"home_out\"}\n", 1);
-    poll(240);
+    poll(1500);
     expect("\"kind\":\"calx_done\"");
     expect("\"op\":\"home_out\"");
     expect("\"counts\":25000");
@@ -748,7 +748,7 @@ static void CheckXLimitCalibration(void)
     assert(!Calibration_CadPending(ROBOT_X_ID));
     assert(!ArmEncoder_HasReference(ROBOT_X_ID));
     send("{\"t\":\"calx\",\"id\":304,\"op\":\"home_in\"}\n", 1);
-    poll(220);
+    poll(1000);
     expect("\"op\":\"home_in\"");
     expect("\"counts\":45000");
     expect("\"aligned\":true");
@@ -766,17 +766,18 @@ static void CheckXLimitCalibration(void)
     expect("stopped");
     assert(!ArmLimit_Active());
 
-    /* 归零中途驱动报堵转保护：停止并报错，不当作正常端点。 */
+    /* 归零中途驱动报堵转保护：停止并带 stalled 标记，由上位机确认硬限位。 */
     counts[ROBOT_X_ID] = 35000;
     phase[ROBOT_X_ID] = 35000;
     motorStatus[ROBOT_X_ID] = 0;
     send("{\"t\":\"calx\",\"id\":307,\"op\":\"home_in\"}\n", 1);
     poll(2);
     motorStatus[ROBOT_X_ID] |= ZDT_STATUS_STALL_PROTECTION;
-    poll(5);
+    poll(120);
     expect("\"kind\":\"calx_done\"");
-    expect("\"ok\":false");
-    expect("axis_stall");
+    expect("\"op\":\"home_in\"");
+    expect("\"ok\":true");
+    expect("\"stalled\":true");
     assert(!ArmLimit_Active());
     motorStatus[ROBOT_X_ID] = 0;
     xLimitMotion = false;

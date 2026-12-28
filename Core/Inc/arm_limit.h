@@ -12,6 +12,7 @@ const char *ArmLimit_Start(uint8_t direction);
 HAL_StatusTypeDef ArmLimit_Step(const char **reason);
 int64_t ArmLimit_Counts(void);
 uint16_t ArmLimit_Phase(void);
+bool ArmLimit_Stalled(void);
 void ArmLimit_Abort(void);
 
 #endif

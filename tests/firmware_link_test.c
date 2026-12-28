@@ -799,6 +799,53 @@ static void CheckXLimitCalibration(void)
     expect("\"ok\":true");
     expect("\"stalled\":true");
     assert(!ArmLimit_Active());
+
+    /* 保存过 Flash X 限位标定后，上电自动执行一次内端回零并对齐基准。 */
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
+    motorStatus[ROBOT_X_ID] = 0;
+    xLimitMotion = true;
+    buttons = 0;
+    Robot_Init();
+    poll(2500);
+    assert(ArmEncoder_HasReference(ROBOT_X_ID));
+    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, xInnerCounts,
+                                       (uint16_t)(xInnerCounts + offsets[ROBOT_X_ID])));
+    assert(fabsf(reach.minMm - rIn) < 0.01f);
+    assert(fabsf(reach.maxMm - rOut) < 0.01f);
+    send("{\"t\":\"calx\",\"id\":309,\"op\":\"status\"}\n", 2);
+    expect("\"aligned\":true");
+    expect("\"auto_home\":\"done\"");
+
+    /* 自动回零期间 key_stop 能中止，且不向上位机发送 id=0 的 calx 回包。 */
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
+    motorStatus[ROBOT_X_ID] = 0;
+    tx[0] = 0;
+    Robot_Init();
+    poll(260);
+    assert(ArmLimit_Active());
+    buttons = 128;
+    poll(2);
+    buttons = 0;
+    poll(20);
+    assert(!ArmEncoder_HasReference(ROBOT_X_ID));
+    assert(!strstr(tx, "calx_done"));
+
+    /* 上电按住 K8 跳过自动回零。 */
+    buttons = 128;
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
+    motorStatus[ROBOT_X_ID] = 0;
+    Robot_Init();
+    poll(300);
+    buttons = 0;
+    poll(20);
+    assert(!ArmEncoder_HasReference(ROBOT_X_ID));
+    send("{\"t\":\"calx\",\"id\":310,\"op\":\"status\"}\n", 2);
+    expect("\"aligned\":false");
+    expect("\"auto_home\":\"off\"");
+
     motorStatus[ROBOT_X_ID] = 0;
     xLimitMotion = false;
     savedLimitX = false;

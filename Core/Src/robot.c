@@ -55,9 +55,12 @@ volatile uint8_t motorTestLastResult = 0u;
 
 /* X 轴两端硬限位标定（串口 calx）：低速探测到挡块后由上位机输入两端半径。 */
 #define ROBOT_X_LIMIT_TIMEOUT_MS 30000u
+/* 上电后等待总线初始化与 X 驱动器在线，再自动做一次内端回零。 */
+#define ROBOT_X_AUTO_HOME_DELAY_MS 1000u
 static struct
 {
     bool active;
+    bool autoHome;
     uint32_t id;
     uint32_t startedMs;
     uint8_t direction;
@@ -66,6 +69,8 @@ static struct
     uint16_t innerPhase, outerPhase;
     float innerMm, outerMm;
 } xLimit;
+static bool xAutoHomePending, xAutoHomeFailed;
+static uint32_t xAutoHomeSinceMs;
 
 /* 只记录已确认交接的物料。单机构 stop 不应清空已装车的物料。 */
 static struct
@@ -216,6 +221,8 @@ static bool Stop(uint32_t mech, const char *reason)
     bool arm = !mech || mech == ROBOT_OPERATOR_ID;
     bool ok = true;
     bool calx = xLimit.active;
+    bool autoHome = calx && xLimit.autoHome;
+    if (!mech || mech == ROBOT_OPERATOR_ID) xAutoHomePending = false;
     if (calx && arm) ArmLimit_Abort();
     /* 0 号广播会影响同一总线的升降和伸缩轴。分机构停机时保护另一机构的事务。 */
     if (drive && (!mech || active.type != CMD_ACTUATE) && Chassis_Stop() != HAL_OK) ok = false;
@@ -229,7 +236,8 @@ static bool Stop(uint32_t mech, const char *reason)
     if (calx && arm)
     {
         xLimit.active = false;
-        Fail(CMD_CALX, xLimit.id, "calx", ok ? reason : "stop_failed");
+        xLimit.autoHome = false;
+        if (!autoHome) Fail(CMD_CALX, xLimit.id, "calx", ok ? reason : "stop_failed");
     }
 
     if (active.type != CMD_UNKNOWN && (active.type == CMD_ACTUATE ? arm : drive))
@@ -342,6 +350,30 @@ static void CalxJsonFixed(char *out, size_t size, float value, unsigned decimals
     out[copy] = '\0';
 }
 
+static const char *XAutoHomeState(void)
+{
+    if (xLimit.active && xLimit.autoHome) return "active";
+    if (xAutoHomePending) return "pending";
+    if (xAutoHomeFailed) return "failed";
+    if (Calibration_XLimitSaved() && ArmEncoder_HasReference(ROBOT_X_ID)) return "done";
+    return "off";
+}
+
+static bool BeginXAutoHome(void)
+{
+    if (Operator_Holding() && Operator_Stop() != HAL_OK) return false;
+    Operator_ResetLook();
+    ZDT_CancelRequest();
+    if (ArmLimit_Start(ZDT_MOTOR_DIR_CW)) return false;
+    xLimit.id = 0;
+    xLimit.startedMs = HAL_GetTick();
+    xLimit.direction = ZDT_MOTOR_DIR_CW;
+    xLimit.innerValid = xLimit.outerValid = false;
+    xLimit.autoHome = true;
+    xLimit.active = true;
+    return true;
+}
+
 static void HandleCalx(const Request *request)
 {
     const char *op = request->op ? request->op : "";
@@ -355,6 +387,8 @@ static void HandleCalx(const Request *request)
             CalxFail(id, "stop_failed");
             return;
         }
+        xAutoHomePending = false;
+        xAutoHomeFailed = false;
         Operator_ResetLook();
         ZDT_CancelRequest();
         const char *error = ArmLimit_Start(ZDT_MOTOR_DIR_CW);
@@ -363,6 +397,7 @@ static void HandleCalx(const Request *request)
         xLimit.startedMs = HAL_GetTick();
         xLimit.direction = ZDT_MOTOR_DIR_CW;
         xLimit.innerValid = xLimit.outerValid = false;
+        xLimit.autoHome = false;
         xLimit.active = true;
         return;
     }
@@ -379,6 +414,8 @@ static void HandleCalx(const Request *request)
             CalxFail(id, "stop_failed");
             return;
         }
+        xAutoHomePending = false;
+        xAutoHomeFailed = false;
         Operator_ResetLook();
         ZDT_CancelRequest();
         const char *error = ArmLimit_Start(ZDT_MOTOR_DIR_CCW);
@@ -387,6 +424,7 @@ static void HandleCalx(const Request *request)
         xLimit.startedMs = HAL_GetTick();
         xLimit.direction = ZDT_MOTOR_DIR_CCW;
         xLimit.outerValid = false;
+        xLimit.autoHome = false;
         xLimit.active = true;
         return;
     }
@@ -478,13 +516,14 @@ static void HandleCalx(const Request *request)
         CalxJsonFixed(maxBuf, sizeof(maxBuf), reach.maxMm, 3u);
         CalxJsonFixed(scaleBuf, sizeof(scaleBuf), reach.mmPerRev, 4u);
         CalxJsonFixed(zeroBuf, sizeof(zeroBuf), reach.zeroMm, 4u);
-        char data[256];
+        char data[288];
         snprintf(data, sizeof(data),
                  "\"op\":\"status\",\"has_saved\":%s,\"aligned\":%s,"
-                 "\"inner_ready\":%s,\"outer_ready\":%s,"
+                 "\"auto_home\":\"%s\",\"inner_ready\":%s,\"outer_ready\":%s,"
                  "\"min_mm\":%s,\"max_mm\":%s,\"mm_per_rev\":%s,\"zero_mm\":%s",
                  Calibration_XLimitSaved() ? "true" : "false",
                  ArmEncoder_HasReference(ROBOT_X_ID) && isfinite(reach.zeroMm) ? "true" : "false",
+                 XAutoHomeState(),
                  xLimit.innerValid ? "true" : "false",
                  xLimit.outerValid ? "true" : "false",
                  minBuf, maxBuf, scaleBuf, zeroBuf);
@@ -766,20 +805,26 @@ static void PollAction(bool monitorBusy)
         if (HAL_GetTick() - xLimit.startedMs >= ROBOT_X_LIMIT_TIMEOUT_MS)
         {
             ArmLimit_Abort();
+            bool autoHome = xLimit.autoHome;
             xLimit.active = false;
-            CalxFail(xLimit.id, "timeout");
+            xLimit.autoHome = false;
+            if (autoHome) xAutoHomeFailed = true;
+            else CalxFail(xLimit.id, "timeout");
             return;
         }
         if (monitorBusy) return;
         const char *reason = NULL;
         HAL_StatusTypeDef status = ArmLimit_Step(&reason);
         if (status == HAL_BUSY) return;
+        bool autoHome = xLimit.autoHome;
         uint32_t id = xLimit.id;
         uint8_t direction = xLimit.direction;
         xLimit.active = false;
+        xLimit.autoHome = false;
         if (status != HAL_OK)
         {
-            CalxFail(id, reason ? reason : "homing_failed");
+            if (autoHome) xAutoHomeFailed = true;
+            else CalxFail(id, reason ? reason : "homing_failed");
             return;
         }
         int64_t counts = ArmLimit_Counts();
@@ -797,10 +842,18 @@ static void PollAction(bool monitorBusy)
                 aligned = true;
                 xLimit.innerMm = reach.minMm;
             }
-            snprintf(data, sizeof(data),
-                     "\"op\":\"home_in\",\"counts\":%ld,\"phase\":%u,\"aligned\":%s,\"stalled\":%s",
-                     (long)counts, (unsigned)phase, aligned ? "true" : "false",
-                     ArmLimit_Stalled() ? "true" : "false");
+            if (autoHome)
+            {
+                if (!aligned) xAutoHomeFailed = true;
+            }
+            else
+            {
+                snprintf(data, sizeof(data),
+                         "\"op\":\"home_in\",\"counts\":%ld,\"phase\":%u,\"aligned\":%s,\"stalled\":%s",
+                         (long)counts, (unsigned)phase, aligned ? "true" : "false",
+                         ArmLimit_Stalled() ? "true" : "false");
+                Send("calx_done", &id, true, data);
+            }
         }
         else
         {
@@ -811,8 +864,8 @@ static void PollAction(bool monitorBusy)
                      "\"op\":\"home_out\",\"counts\":%ld,\"phase\":%u,\"stalled\":%s",
                      (long)counts, (unsigned)phase,
                      ArmLimit_Stalled() ? "true" : "false");
+            Send("calx_done", &id, true, data);
         }
-        Send("calx_done", &id, true, data);
         return;
     }
     if (Operator_Holding())
@@ -868,6 +921,12 @@ static void PollAction(bool monitorBusy)
 void Robot_Init(void)
 {
     Calibration_Init();
+    xLimit.active = false;
+    xLimit.autoHome = false;
+    xLimit.innerValid = xLimit.outerValid = false;
+    xAutoHomePending = Calibration_XLimitSaved() && !ArmEncoder_HasReference(ROBOT_X_ID);
+    xAutoHomeFailed = false;
+    xAutoHomeSinceMs = HAL_GetTick();
     HWT101_Reset();
     RobotUart_Init();
     DM_Init();
@@ -905,6 +964,24 @@ void Robot_Poll(void)
     for (unsigned i = 0; i < 256 && RobotUart_Read(HOST_PORT, &byte); ++i)
     {
         HostByte(byte);
+    }
+    /* 有 Flash X 限位标定时，上电后自动向当前内端硬限位回零并建立本次上电基准。
+     * 按住 K8 跳过；回零期间暂停 ZDT 后台轮询，并拒绝普通动作（busy）。 */
+    if (xAutoHomePending)
+    {
+        if (GPIO_ReadKeys() & (1u << 7))
+        {
+            xAutoHomePending = false;
+        }
+        else if (!Calibration_Active() && active.type == CMD_UNKNOWN &&
+                 !motorTest.active && !xLimit.active && !Operator_Holding() &&
+                 !ArmEncoder_HasReference(ROBOT_X_ID) &&
+                 (uint32_t)(HAL_GetTick() - xAutoHomeSinceMs) >= ROBOT_X_AUTO_HOME_DELAY_MS &&
+                 ZDT_GetFeedback(ROBOT_X_ID).online)
+        {
+            xAutoHomePending = false;
+            if (!BeginXAutoHome()) xAutoHomeFailed = true;
+        }
     }
     /* 心跳沉默只改变首页在线状态。动作自身的期限由 PollAction 检查。 */
     if (hostOnline && HAL_GetTick() - lastHostMs >= ROBOT_HOST_ONLINE_MS)

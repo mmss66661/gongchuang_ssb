@@ -54,7 +54,7 @@ static struct
 volatile uint8_t motorTestLastResult = 0u;
 
 /* X 轴两端硬限位标定（串口 calx）：低速探测到挡块后由上位机输入两端半径。 */
-#define ROBOT_X_LIMIT_TIMEOUT_MS 20000u
+#define ROBOT_X_LIMIT_TIMEOUT_MS 30000u
 static struct
 {
     bool active;

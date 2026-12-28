@@ -680,14 +680,15 @@ static void CheckYawSafeZone(void)
 
 static void CheckXLimitCalibration(void)
 {
+    int32_t position;
     savedAxes = false;
     savedLimitX = false;
     pairWhenIdle = false;
     disabledAxes = (1u << ROBOT_X_ID);
     motorStatus[ROBOT_X_ID] = 0;
-    offsets[ROBOT_X_ID] = 0;
+    offsets[ROBOT_X_ID] = 10000;
     counts[ROBOT_X_ID] = 35000;
-    phase[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
     xInnerCounts = 45000;
     xOuterCounts = 25000;
     xLimitMotion = true;
@@ -698,13 +699,14 @@ static void CheckXLimitCalibration(void)
     expect("\"has_saved\":false");
     expect("\"min_mm\":null");
 
-    /* 上电先用内端回零，再输入两端实测半径并保存。 */
+    /* 上电先用内端回零，再输入两端实测半径并保存。
+     * 0x31 相位与逻辑坐标相差 offsets，不再假设与旧相位常量一致。 */
     send("{\"t\":\"calx\",\"id\":300,\"op\":\"home_in\"}\n", 1);
     poll(1000);
     expect("\"kind\":\"calx_done\"");
     expect("\"op\":\"home_in\"");
     expect("\"counts\":45000");
-    expect("\"phase\":45000");
+    expect("\"phase\":55000");
     expect("\"aligned\":false");
     assert(!ArmLimit_Active());
 
@@ -725,7 +727,7 @@ static void CheckXLimitCalibration(void)
     expect("\"kind\":\"calx_done\"");
     expect("\"op\":\"home_out\"");
     expect("\"counts\":25000");
-    expect("\"phase\":25000");
+    expect("\"phase\":35000");
 
     snprintf(command, sizeof(command),
              "{\"t\":\"calx\",\"id\":303,\"op\":\"set_out\",\"mm\":%.4f}\n", (double)rOut);
@@ -738,11 +740,13 @@ static void CheckXLimitCalibration(void)
     assert(fabsf(reach.maxMm - rOut) < 0.01f);
     assert(Calibration_XLimitSaved());
     assert(ArmEncoder_HasReference(ROBOT_X_ID));
-    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, 25000, 90536));
+    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, 25000, 35000));
+    assert(ArmPhasePosition(ROBOT_X_ID, ArmXRawPhase(ARM_LOOK_X_PHASE), &position) &&
+           position == ARM_LOOK_X_POS);
 
     /* 模拟重启：Flash 限位标定优先，X 不再走 CAD 自动配对；内端回零自动对齐。 */
     counts[ROBOT_X_ID] = 35000;
-    phase[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
     Calibration_Init();
     assert(Calibration_XLimitSaved());
     assert(!Calibration_CadPending(ROBOT_X_ID));
@@ -756,9 +760,25 @@ static void CheckXLimitCalibration(void)
     assert(fabsf(reach.minMm - rIn) < 0.01f);
     assert(fabsf(reach.maxMm - rOut) < 0.01f);
 
+    /* 模拟重新安装齿轮：0x31 绝对相位整体改变，仍能按内端硬限位对齐。 */
+    offsets[ROBOT_X_ID] = 22345;
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
+    Calibration_Init();
+    send("{\"t\":\"calx\",\"id\":308,\"op\":\"home_in\"}\n", 1);
+    poll(1000);
+    expect("\"op\":\"home_in\"");
+    expect("\"counts\":45000");
+    expect("\"aligned\":true");
+    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, 45000,
+                                       (uint16_t)(45000 + offsets[ROBOT_X_ID])));
+    assert(ArmPhasePosition(ROBOT_X_ID, ArmXRawPhase(ARM_LOOK_X_PHASE), &position) &&
+           position == ARM_LOOK_X_POS);
+    offsets[ROBOT_X_ID] = 10000;
+
     /* 归零中途 stop 必须中止并回报失败。 */
     counts[ROBOT_X_ID] = 35000;
-    phase[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = (uint16_t)(counts[ROBOT_X_ID] + offsets[ROBOT_X_ID]);
     send("{\"t\":\"calx\",\"id\":305,\"op\":\"home_in\"}\n", 1);
     send("{\"t\":\"stop\",\"id\":306}\n", 2);
     expect("\"kind\":\"calx_done\"");

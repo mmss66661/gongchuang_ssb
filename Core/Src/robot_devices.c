@@ -874,9 +874,10 @@ static HAL_StatusTypeDef PrepareObservation(const char **reason)
 
     if (!observation.valid)
     {
-        /* 始终使用实测固定的拍照位（X=44626 第一段、Z=33899 第二段、达妙=+90°）。 */
+        /* 始终使用实测固定的拍照位（X 逻辑相位 44626、Z=33899、达妙=+90°）；
+         * X 的 0x31 原始相位按齿轮安装相位偏移换算回逻辑相位。 */
         observation.pose = (CameraPose){
-            .x = ARM_LOOK_X_PHASE,
+            .x = ArmXRawPhase(ARM_LOOK_X_PHASE),
             .z = ARM_LOOK_Z_PHASE,
             .yawDeg = ARM_LOOK_YAW_DEG
         };

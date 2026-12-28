@@ -13,6 +13,18 @@ static inline float ArmMotorCoordinate(uint8_t id, float mm)
     return id == ROBOT_Z_ID ? mm : NAN;
 }
 
+/* X 轴齿轮重装后 0x31 原始相位与逻辑坐标相位会相差一个固定偏移：
+ * 逻辑相位 = 原始相位 + xPhaseOffset。由 X 内端硬限位标定/回零更新。 */
+extern uint16_t xPhaseOffset;
+static inline uint16_t ArmXLogicalPhase(uint16_t rawPhase)
+{
+    return (uint16_t)(rawPhase + xPhaseOffset);
+}
+static inline uint16_t ArmXRawPhase(uint16_t logicalPhase)
+{
+    return (uint16_t)(logicalPhase - xPhaseOffset);
+}
+
 static inline float ArmMeasuredCoordinate(uint8_t id, float motorMm)
 {
     if (id == ROBOT_X_ID) return motorMm > 0 ? hypotf(motorMm, GEO_TIP_SIDE_MM) : NAN;
@@ -89,9 +101,11 @@ static inline bool ArmPhasePosition(uint8_t id, int32_t phase, int32_t *position
         if (phase <= ARM_Z_TOP_PHASE)
             expanded += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
     }
-    else if (id == ROBOT_X_ID && phase <= ARM_X_RETRACT_PHASE)
+    else if (id == ROBOT_X_ID)
     {
-        expanded += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
+        expanded = ArmXLogicalPhase((uint16_t)phase);
+        if (expanded <= ARM_X_RETRACT_PHASE)
+            expanded += (int32_t)ZDT_POSITION_COUNTS_PER_REV;
     }
     if (!ArmPositionAllowed(id, expanded, 0)) return false;
     if (position) *position = expanded;

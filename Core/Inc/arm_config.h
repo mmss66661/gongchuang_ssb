@@ -68,6 +68,11 @@ extern ArmAxis lift, reach;
 #define ARM_Z_CLEAR_POS        (65536 * 2 + 5520)                /* 136592 ≈ 156.0 mm */
 #define ARM_X_MIN_POS          ARM_X_EXTEND_PHASE                /*  27955 */
 #define ARM_X_MAX_POS          (65536 + ARM_X_RETRACT_PHASE)     /* 112443 */
+/* X 内端硬限位对应的逻辑展开坐标（旧齿轮安装时内端相位 48253 对齐得到）。
+ * 齿轮重装只改变 0x31 的绝对相位，不改物理限位；X 回零时用当前内端计数
+ * 直接对齐到这里，并记录新的相位偏移，保证 look 位等逻辑坐标不变。 */
+#define ARM_X_LIMIT_INNER_POS  113789
+#define ARM_X_HARD_MARGIN      4096
 /* 两端各留 512 计数，按当前直连几何约 X 0.96 mm、Z 0.63 mm。 */
 #define ARM_LIMIT_MARGIN         512
 /* 上电停靠校验：Z 轴断电后会落到机械底限位，实测展开位置约 29545，

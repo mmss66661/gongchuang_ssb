@@ -12,6 +12,8 @@ bool ArmEncoder_Get(uint8_t id, uint16_t *phase);
 
 /* 毫米标定时配对 0x31 和 0x36，参考关系只在当前上电有效。 */
 void ArmEncoder_SetReference(uint8_t id, int64_t offset);
+/* X 轴硬限位对齐：同时写入 0x36 参考偏移和 0x31 相位偏移。 */
+void ArmEncoder_SetXReference(int64_t offset, uint16_t phaseOffset);
 void ArmEncoder_ClearReference(uint8_t id);
 bool ArmEncoder_HasReference(uint8_t id);
 bool ArmEncoder_UnwrappedPosition(uint8_t id, int64_t counts, int32_t *position);

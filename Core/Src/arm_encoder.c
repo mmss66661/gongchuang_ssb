@@ -15,6 +15,7 @@ typedef struct
 } EncoderSample;
 
 static EncoderSample x, z;
+uint16_t xPhaseOffset;
 
 static EncoderSample *SampleFor(uint8_t id)
 {
@@ -27,6 +28,7 @@ void ArmEncoder_Init(void)
 {
     x = (EncoderSample){0};
     z = (EncoderSample){0};
+    xPhaseOffset = 0;
 }
 
 HAL_StatusTypeDef ArmEncoder_Poll(uint8_t id)
@@ -62,12 +64,21 @@ void ArmEncoder_SetReference(uint8_t id, int64_t offset)
     if (!sample) return;
     sample->offset = offset;
     sample->referenced = true;
+    if (id == ROBOT_X_ID) xPhaseOffset = 0;
+}
+
+void ArmEncoder_SetXReference(int64_t offset, uint16_t phaseOffset)
+{
+    x.offset = offset;
+    x.referenced = true;
+    xPhaseOffset = phaseOffset;
 }
 
 void ArmEncoder_ClearReference(uint8_t id)
 {
     EncoderSample *sample = SampleFor(id);
     if (sample) sample->referenced = false;
+    if (id == ROBOT_X_ID) xPhaseOffset = 0;
 }
 
 bool ArmEncoder_HasReference(uint8_t id)
@@ -91,12 +102,15 @@ bool ArmEncoder_ReferenceMatches(uint8_t id, int64_t counts, int32_t position)
     const EncoderSample *sample = SampleFor(id);
     if (!sample || !sample->referenced) return false;
     int64_t pos = counts + sample->offset;
-    if (!ArmPhaseMatches(pos, (uint16_t)((uint32_t)position & 0xFFFFu), ARM_POINT_TOL))
+    uint16_t expectedPhase = id == ROBOT_X_ID
+                           ? ArmXLogicalPhase((uint16_t)((uint32_t)position & 0xFFFFu))
+                           : (uint16_t)((uint32_t)position & 0xFFFFu);
+    if (!ArmPhaseMatches(pos, expectedPhase, ARM_POINT_TOL))
         return false;
     if (ArmPositionAllowed(id, pos, 0)) return true;
     if (id != ROBOT_X_ID) return false;
     /* X 轴硬限位标定后停在内/外端时，位置会越过固定软限位约 2~3 mm。 */
-    const int64_t hardMargin = 4096;
+    const int64_t hardMargin = ARM_X_HARD_MARGIN;
     return pos >= (int64_t)ArmTravelMin(id) - hardMargin &&
            pos <= (int64_t)ArmTravelMax(id) + hardMargin;
 }

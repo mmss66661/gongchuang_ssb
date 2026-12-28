@@ -5,13 +5,14 @@
 #include <string.h>
 
 static const char *const types[] = {
-    "", "ping", "stop", "move", "turn", "actuate", "display", "motor"
+    "", "ping", "stop", "move", "turn", "actuate", "display", "motor", "calx"
 };
 
 const char *Protocol_Event(Command type)
 {
     static const char *const kinds[] = {
-        "error", "pong", "stop_done", "move_done", "turn_done", "actuate_done", "display_done", "motor_done"
+        "error", "pong", "stop_done", "move_done", "turn_done", "actuate_done", "display_done", "motor_done",
+        "calx_done"
     };
     return kinds[type];
 }
@@ -202,13 +203,14 @@ static bool ReadValue(char **cursor, Value *value)
 
 enum Field
 {
-    TYPE, ID, MECH, CODE, X, Y, ANGLE, SPEED, TEXT, PARAMS, ACK_LAST_ID, PX, PY, PZ, UNKNOWN
+    TYPE, ID, MECH, CODE, X, Y, ANGLE, SPEED, TEXT, PARAMS, ACK_LAST_ID, OP, MM, PX, PY, PZ, UNKNOWN
 };
 
 static enum Field FieldIndex(const char *key, bool nested)
 {
     static const char *const keys[] = {
-        "t", "id", "mech", "code", "x", "y", "angle", "speed", "text", "params", "ack_last_id", "x", "y", "z"
+        "t", "id", "mech", "code", "x", "y", "angle", "speed", "text", "params", "ack_last_id", "op", "mm",
+        "x", "y", "z"
     };
     for (unsigned i = nested ? PX : TYPE; i < (nested ? UNKNOWN : PX); ++i)
     {
@@ -258,7 +260,7 @@ bool Protocol_Parse(char *line, Request *req)
     req->hasId = f[ID].isInteger;
     req->id = f[ID].integer;
     if (!f[TYPE].string) return false;
-    for (unsigned i = CMD_PING; i <= CMD_MOTOR; ++i)
+    for (unsigned i = CMD_PING; i <= CMD_CALX; ++i)
     {
         if (!strcmp(f[TYPE].string, types[i])) req->type = (Command)i;
     }
@@ -307,6 +309,13 @@ bool Protocol_Parse(char *line, Request *req)
                    f[X].isInteger && req->x > 0.0f && req->x <= 100000.0f &&
                    f[Y].isNumber && (req->y == 0.0f || req->y == 1.0f) &&
                    req->speed > 0.0f && req->speed <= 100.0f;
+        case CMD_CALX:
+            /* X 轴两端硬限位标定：op=home_in/home_out/set_in/set_out/status；mm 仅 set_* 必填。 */
+            req->op = f[OP].string;
+            req->mm = f[MM].number;
+            req->hasMm = f[MM].isNumber;
+            return f[OP].string != NULL && f[OP].string[0] != '\0' &&
+                   (!f[MM].present || f[MM].isNumber);
         default:
             return false;
     }

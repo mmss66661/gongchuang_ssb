@@ -54,6 +54,7 @@ static struct
 static uint8_t referenced;
 static uint8_t autoCadAxes;
 static ArmAxis savedLift, savedReach;
+static bool limitXSaved;
 const CalView *Calibration_View(void)
 {
     return &view;
@@ -81,7 +82,79 @@ void Calibration_Init(void)
     ArmEncoder_Init();
     referenced = 0;
     autoCadAxes = (1u << lift.address) | (1u << reach.address);
+    limitXSaved = CalibrationStore_HasLimitX() &&
+                  isfinite(savedReach.minMm) && isfinite(savedReach.maxMm) &&
+                  savedReach.minMm < savedReach.maxMm &&
+                  isfinite(savedReach.mmPerRev) && savedReach.mmPerRev != 0.0f;
+    if (limitXSaved)
+    {
+        /* Flash 有限位标定：X 轴不再自动按 CAD 配对，等待内端回零或手动对齐。 */
+        reach = savedReach;
+        reach.zeroMm = NAN;
+        autoCadAxes &= ~(1u << ROBOT_X_ID);
+    }
     keys.locked = true; /* 上电后必须先松开全部按键。 */
+}
+
+static bool XPhasePosition(uint16_t phase, int32_t *position)
+{
+    if (ArmPhasePosition(ROBOT_X_ID, phase, position)) return true;
+    for (int k = -2; k <= 2; ++k)
+    {
+        int32_t candidate = (int32_t)phase + k * (int32_t)ZDT_POSITION_COUNTS_PER_REV;
+        if (ArmPositionAllowed(ROBOT_X_ID, candidate, 0))
+        {
+            *position = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ApplyXAxis(const ArmAxis *axis, int64_t counts, uint16_t phase, bool save)
+{
+    if (!axis || axis->address != ROBOT_X_ID ||
+        !isfinite(axis->minMm) || !isfinite(axis->maxMm) ||
+        !(axis->minMm < axis->maxMm) ||
+        !isfinite(axis->mmPerRev) || axis->mmPerRev == 0.0f ||
+        !isfinite(axis->zeroMm))
+        return false;
+    int32_t position;
+    if (!XPhasePosition(phase, &position)) return false;
+    if (save && !CalibrationStore_SaveLimitX(axis)) return false;
+    ArmAxis next = *axis;
+    next.rpm = next.rpm > 0 ? next.rpm : 60u;
+    reach = next;
+    savedReach = next;
+    ArmEncoder_SetReference(ROBOT_X_ID, (int64_t)position - counts);
+    referenced |= 1u << ROBOT_X_ID;
+    autoCadAxes &= ~(1u << ROBOT_X_ID);
+    limitXSaved = true;
+    return true;
+}
+
+bool Calibration_XLimitSaved(void)
+{
+    return limitXSaved;
+}
+
+bool Calibration_ApplyXLimit(const ArmAxis *axis, int64_t counts, uint16_t phase, bool save)
+{
+    return ApplyXAxis(axis, counts, phase, save);
+}
+
+bool Calibration_AlignSavedXLimit(int64_t counts, uint16_t phase)
+{
+    if (!limitXSaved || !isfinite(savedReach.minMm) ||
+        !isfinite(savedReach.maxMm) || !isfinite(savedReach.mmPerRev) ||
+        savedReach.mmPerRev == 0.0f)
+        return false;
+    float sInner = ArmMotorCoordinate(ROBOT_X_ID, savedReach.minMm);
+    if (!isfinite(sInner)) return false;
+    ArmAxis axis = savedReach;
+    axis.zeroMm = sInner - (float)counts * axis.mmPerRev /
+                  (float)ZDT_POSITION_COUNTS_PER_REV;
+    return ApplyXAxis(&axis, counts, phase, false);
 }
 
 static void Page(CalPage page)

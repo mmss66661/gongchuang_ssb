@@ -5,6 +5,7 @@
 #include "arm_encoder.h"
 #include "arm_travel.h"
 #include "arm_calibration.h"
+#include "arm_limit.h"
 #include "calibration_store.h"
 #include "damiao.h"
 #include "gpio.h"
@@ -28,7 +29,10 @@ static unsigned rpm, servo, jog, stops;
 static unsigned liftMoves, wheelMoves, trayMoves;
 static unsigned yawWrites;
 static bool failStop, stale;
-static bool savedAxes, pairWhenIdle;
+static bool savedAxes, pairWhenIdle, savedLimitX;
+static ArmAxis savedLimitAxis;
+static int64_t xInnerCounts, xOuterCounts;
+static bool xLimitMotion;
 static uint8_t disabledAxes;
 static unsigned enableCount;
 static DmFeedback dm={.online=true,.angleValid=true,.positionMode=true,.state=1,.positionRad=-3.14f,.maxRad=12.5f};
@@ -68,6 +72,13 @@ void HWT101_SetMotion(bool b,uint32_t ms){}
 HWT101_Sample HWT101_Read(uint32_t ms){return (HWT101_Sample){.yawValid=true,.yawMs=ms};}
 void CalibrationStore_Load(ArmAxis *savedLift, ArmAxis *savedReach)
 {
+    if (savedLimitX)
+    {
+        savedReach->minMm = savedLimitAxis.minMm;
+        savedReach->maxMm = savedLimitAxis.maxMm;
+        savedReach->mmPerRev = savedLimitAxis.mmPerRev;
+        return;
+    }
     if (!savedAxes) return;
     savedLift->minMm = 18;
     savedLift->maxMm = 68;
@@ -75,6 +86,14 @@ void CalibrationStore_Load(ArmAxis *savedLift, ArmAxis *savedReach)
     savedReach->maxMm = 153;
 }
 bool CalibrationStore_Save(const ArmAxis *a){return true;}
+bool CalibrationStore_SaveLimitX(const ArmAxis *a)
+{
+    if (!a) return false;
+    savedLimitAxis = *a;
+    savedLimitX = true;
+    return true;
+}
+bool CalibrationStore_HasLimitX(void){return savedLimitX;}
 bool CalibrationStore_GripReady(void){return true;}
 bool CalibrationStore_ClearGrip(void){return true;}
 bool CalibrationStore_SaveAngle(ServoPoint p,uint16_t d){return true;}
@@ -150,9 +169,26 @@ HAL_StatusTypeDef ZDT_PollQueue(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint3
     assert(a>=1&&a<=4);wheelMoves++;queued[a]=d?-(int)n:(int)n;rpm=r;return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollMoveRelative(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n){
+    if (a == ROBOT_X_ID)
+    {
+        if (!xLimitMotion) return HAL_OK;
+        int64_t delta = (d ? -1 : 1) * (int64_t)lround(n * 65536.0 / 3200.0);
+        int64_t next = counts[a] + delta;
+        if (d == ZDT_MOTOR_DIR_CW)
+        {
+            if (next > xInnerCounts) next = xInnerCounts;
+        }
+        else if (next < xOuterCounts) next = xOuterCounts;
+        counts[a] = next;
+        phase[a] = (uint16_t)(counts[a] + offsets[a]);
+        return HAL_OK;
+    }
     return ZDT_PollQueue(a,d,r,acc,n);
 }
-HAL_StatusTypeDef ZDT_PollClearStall(uint8_t a){return a>=1&&a<=ZDT_MOTOR_COUNT?HAL_OK:HAL_ERROR;}
+HAL_StatusTypeDef ZDT_PollClearStall(uint8_t a){
+    if (a == ROBOT_X_ID) motorStatus[a] &= (uint8_t)~ZDT_STATUS_STALL_PROTECTION;
+    return a>=1&&a<=ZDT_MOTOR_COUNT?HAL_OK:HAL_ERROR;
+}
 HAL_StatusTypeDef ZDT_PollSync(void){
     drivePending=true;
     FinishDrive();
@@ -642,6 +678,106 @@ static void CheckYawSafeZone(void)
 }
 #endif
 
+static void CheckXLimitCalibration(void)
+{
+    savedAxes = false;
+    savedLimitX = false;
+    pairWhenIdle = false;
+    disabledAxes = (1u << ROBOT_X_ID);
+    motorStatus[ROBOT_X_ID] = 0;
+    offsets[ROBOT_X_ID] = 0;
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = 35000;
+    xInnerCounts = 45000;
+    xOuterCounts = 25000;
+    xLimitMotion = true;
+    Calibration_Init();
+
+    /* 上电先用内端回零，再输入两端实测半径并保存。 */
+    send("{\"t\":\"calx\",\"id\":300,\"op\":\"home_in\"}\n", 1);
+    poll(220);
+    expect("\"kind\":\"calx_done\"");
+    expect("\"op\":\"home_in\"");
+    expect("\"counts\":45000");
+    expect("\"phase\":45000");
+    expect("\"aligned\":false");
+    assert(!ArmLimit_Active());
+
+    float rIn = 180.0f;
+    float b = GEO_TIP_SIDE_MM;
+    float sIn = sqrtf(rIn * rIn - b * b);
+    float sOut = sIn + (float)(xOuterCounts - xInnerCounts) * GEO_X_MM_PER_REV / 65536.0f;
+    float rOut = sqrtf(sOut * sOut + b * b);
+    char command[192];
+    snprintf(command, sizeof(command),
+             "{\"t\":\"calx\",\"id\":301,\"op\":\"set_in\",\"mm\":%.4f}\n", (double)rIn);
+    send(command, 2);
+    expect("\"op\":\"set_in\"");
+    expect("\"ok\":true");
+
+    send("{\"t\":\"calx\",\"id\":302,\"op\":\"home_out\"}\n", 1);
+    poll(240);
+    expect("\"kind\":\"calx_done\"");
+    expect("\"op\":\"home_out\"");
+    expect("\"counts\":25000");
+    expect("\"phase\":25000");
+
+    snprintf(command, sizeof(command),
+             "{\"t\":\"calx\",\"id\":303,\"op\":\"set_out\",\"mm\":%.4f}\n", (double)rOut);
+    send(command, 2);
+    expect("\"op\":\"set_out\"");
+    expect("\"ok\":true");
+    expect("\"min_mm\":180");
+    assert(fabsf(reach.mmPerRev - GEO_X_MM_PER_REV) < 0.05f);
+    assert(fabsf(reach.minMm - rIn) < 0.01f);
+    assert(fabsf(reach.maxMm - rOut) < 0.01f);
+    assert(Calibration_XLimitSaved());
+    assert(ArmEncoder_HasReference(ROBOT_X_ID));
+    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, 25000, 90536));
+
+    /* 模拟重启：Flash 限位标定优先，X 不再走 CAD 自动配对；内端回零自动对齐。 */
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = 35000;
+    Calibration_Init();
+    assert(Calibration_XLimitSaved());
+    assert(!Calibration_CadPending(ROBOT_X_ID));
+    assert(!ArmEncoder_HasReference(ROBOT_X_ID));
+    send("{\"t\":\"calx\",\"id\":304,\"op\":\"home_in\"}\n", 1);
+    poll(220);
+    expect("\"op\":\"home_in\"");
+    expect("\"counts\":45000");
+    expect("\"aligned\":true");
+    assert(ArmEncoder_HasReference(ROBOT_X_ID));
+    assert(fabsf(reach.minMm - rIn) < 0.01f);
+    assert(fabsf(reach.maxMm - rOut) < 0.01f);
+
+    /* 归零中途 stop 必须中止并回报失败。 */
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = 35000;
+    send("{\"t\":\"calx\",\"id\":305,\"op\":\"home_in\"}\n", 1);
+    send("{\"t\":\"stop\",\"id\":306}\n", 2);
+    expect("\"kind\":\"calx_done\"");
+    expect("\"ok\":false");
+    expect("stopped");
+    assert(!ArmLimit_Active());
+
+    /* 归零中途驱动报堵转保护：停止并报错，不当作正常端点。 */
+    counts[ROBOT_X_ID] = 35000;
+    phase[ROBOT_X_ID] = 35000;
+    motorStatus[ROBOT_X_ID] = 0;
+    send("{\"t\":\"calx\",\"id\":307,\"op\":\"home_in\"}\n", 1);
+    poll(2);
+    motorStatus[ROBOT_X_ID] |= ZDT_STATUS_STALL_PROTECTION;
+    poll(5);
+    expect("\"kind\":\"calx_done\"");
+    expect("\"ok\":false");
+    expect("axis_stall");
+    assert(!ArmLimit_Active());
+    motorStatus[ROBOT_X_ID] = 0;
+    xLimitMotion = false;
+    savedLimitX = false;
+}
+
 int main(void){
 #ifndef TEST_GEOMETRY
     /* look 位反馈 +90° 时机械臂朝车右（云台系 -90°），车头 0° 对应反馈约 179.1°。
@@ -722,5 +858,6 @@ int main(void){
     CheckAutoCadTransfer();
     CheckYawSafeZone();
 #endif
+    CheckXLimitCalibration();
     puts("PASS link, continuous jog, measured-position correction and fixed look without teaching");
 }

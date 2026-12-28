@@ -7,6 +7,9 @@
 #include "robot_config.h"
 #include "robot_devices.h"
 #include "arm_calibration.h"
+#include "arm_limit.h"
+#include "arm_travel.h"
+#include "arm_encoder.h"
 #include "servo.h"
 #include "robot_uart.h"
 #include "gpio.h"
@@ -49,6 +52,20 @@ static struct
 } motorTest;
 /* 0=未运行 1=成功 2=超时 3=stall 4=motor_timeout 5=motor_uart 6=stop 7=其他 */
 volatile uint8_t motorTestLastResult = 0u;
+
+/* X 轴两端硬限位标定（串口 calx）：低速探测到挡块后由上位机输入两端半径。 */
+#define ROBOT_X_LIMIT_TIMEOUT_MS 20000u
+static struct
+{
+    bool active;
+    uint32_t id;
+    uint32_t startedMs;
+    uint8_t direction;
+    bool innerValid, outerValid;
+    int64_t innerCounts, outerCounts;
+    uint16_t innerPhase, outerPhase;
+    float innerMm, outerMm;
+} xLimit;
 
 /* 只记录已确认交接的物料。单机构 stop 不应清空已装车的物料。 */
 static struct
@@ -198,6 +215,8 @@ static bool Stop(uint32_t mech, const char *reason)
     bool drive = !mech || mech == ROBOT_CHASSIS_ID;
     bool arm = !mech || mech == ROBOT_OPERATOR_ID;
     bool ok = true;
+    bool calx = xLimit.active;
+    if (calx && arm) ArmLimit_Abort();
     /* 0 号广播会影响同一总线的升降和伸缩轴。分机构停机时保护另一机构的事务。 */
     if (drive && (!mech || active.type != CMD_ACTUATE) && Chassis_Stop() != HAL_OK) ok = false;
     if (arm && Operator_Stop() != HAL_OK) ok = false;
@@ -205,6 +224,12 @@ static bool Stop(uint32_t mech, const char *reason)
     if (motorTest.active && (!mech || mech == ROBOT_CHASSIS_ID))
     {
         MotorTestFinish(false, ok ? reason : "stop_failed");
+    }
+
+    if (calx && arm)
+    {
+        xLimit.active = false;
+        Fail(CMD_CALX, xLimit.id, "calx", ok ? reason : "stop_failed");
     }
 
     if (active.type != CMD_UNKNOWN && (active.type == CMD_ACTUATE ? arm : drive))
@@ -219,7 +244,7 @@ static bool Stop(uint32_t mech, const char *reason)
 
 static bool HostControlsMotion(void)
 {
-    return active.type != CMD_UNKNOWN || Operator_Holding() || motorTest.active;
+    return active.type != CMD_UNKNOWN || Operator_Holding() || motorTest.active || xLimit.active;
 }
 
 static void LinkFault(const char *reason)
@@ -257,6 +282,170 @@ static const char *PrepareTransfer(const Request *request)
     };
     active.stage = ALIGN_SOURCE;
     return Operator_Prepare(&active.transfer);
+}
+
+static void CalxFail(uint32_t id, const char *reason)
+{
+    Fail(CMD_CALX, id, "calx", reason ? reason : "device_error");
+}
+
+static bool CalxRadiusValid(float mm, float *radius)
+{
+    if (!isfinite(mm) || mm <= GEO_TIP_SIDE_MM + 0.05f || mm > 2000.0f) return false;
+    if (!isfinite(ArmMotorCoordinate(ROBOT_X_ID, mm))) return false;
+    if (radius) *radius = mm;
+    return true;
+}
+
+static void CalxJsonFloat(char *out, size_t size, float value)
+{
+    if (isfinite(value)) snprintf(out, size, "%.4f", value);
+    else snprintf(out, size, "null");
+}
+
+static void HandleCalx(const Request *request)
+{
+    const char *op = request->op ? request->op : "";
+    uint32_t id = request->id;
+    bool busy = xLimit.active || active.type != CMD_UNKNOWN || motorTest.active;
+    if (!strcmp(op, "home_in"))
+    {
+        if (busy) { CalxFail(id, "busy"); return; }
+        if (Operator_Holding() && Operator_Stop() != HAL_OK)
+        {
+            CalxFail(id, "stop_failed");
+            return;
+        }
+        Operator_ResetLook();
+        ZDT_CancelRequest();
+        const char *error = ArmLimit_Start(ZDT_MOTOR_DIR_CW);
+        if (error) { CalxFail(id, error); return; }
+        xLimit.id = id;
+        xLimit.startedMs = HAL_GetTick();
+        xLimit.direction = ZDT_MOTOR_DIR_CW;
+        xLimit.innerValid = xLimit.outerValid = false;
+        xLimit.active = true;
+        return;
+    }
+    if (!strcmp(op, "home_out"))
+    {
+        if (busy) { CalxFail(id, "busy"); return; }
+        if (!xLimit.innerValid || !(xLimit.innerMm > GEO_TIP_SIDE_MM + 0.05f))
+        {
+            CalxFail(id, "inner_required");
+            return;
+        }
+        if (Operator_Holding() && Operator_Stop() != HAL_OK)
+        {
+            CalxFail(id, "stop_failed");
+            return;
+        }
+        Operator_ResetLook();
+        ZDT_CancelRequest();
+        const char *error = ArmLimit_Start(ZDT_MOTOR_DIR_CCW);
+        if (error) { CalxFail(id, error); return; }
+        xLimit.id = id;
+        xLimit.startedMs = HAL_GetTick();
+        xLimit.direction = ZDT_MOTOR_DIR_CCW;
+        xLimit.outerValid = false;
+        xLimit.active = true;
+        return;
+    }
+    if (!strcmp(op, "set_in"))
+    {
+        if (busy) { CalxFail(id, "busy"); return; }
+        if (!xLimit.innerValid) { CalxFail(id, "home_required"); return; }
+        float radius;
+        if (!request->hasMm || !CalxRadiusValid(request->mm, &radius))
+        {
+            CalxFail(id, "bad_mm");
+            return;
+        }
+        xLimit.innerMm = radius;
+        xLimit.outerValid = false;
+        char data[160];
+        snprintf(data, sizeof(data), "\"op\":\"set_in\",\"inner_mm\":%.4f,\"counts\":%ld,\"phase\":%u",
+                 (double)radius, (long)xLimit.innerCounts, (unsigned)xLimit.innerPhase);
+        Send("calx_done", &id, true, data);
+        return;
+    }
+    if (!strcmp(op, "set_out"))
+    {
+        if (busy) { CalxFail(id, "busy"); return; }
+        if (!xLimit.innerValid || !xLimit.outerValid ||
+            !(xLimit.innerMm > GEO_TIP_SIDE_MM + 0.05f))
+        {
+            CalxFail(id, "points_required");
+            return;
+        }
+        float rOut;
+        if (!request->hasMm || !CalxRadiusValid(request->mm, &rOut))
+        {
+            CalxFail(id, "bad_mm");
+            return;
+        }
+        float rIn = xLimit.innerMm;
+        if (!(rOut > rIn + 1.0f))
+        {
+            CalxFail(id, "radius_order");
+            return;
+        }
+        float sIn = ArmMotorCoordinate(ROBOT_X_ID, rIn);
+        float sOut = ArmMotorCoordinate(ROBOT_X_ID, rOut);
+        KinScale fit;
+        if (!isfinite(sIn) || !isfinite(sOut) || !(sOut > sIn) ||
+            !Kin_FitScale(xLimit.innerCounts, sIn, xLimit.outerCounts, sOut,
+                          ZDT_POSITION_COUNTS_PER_REV, &fit) ||
+            !isfinite(fit.mmPerRev) || !isfinite(fit.interceptMm) ||
+            fit.mmPerRev * ArmTravelDirection(ROBOT_X_ID) <= 0.0f ||
+            fabsf(fit.mmPerRev) < 20.0f || fabsf(fit.mmPerRev) > 500.0f)
+        {
+            CalxFail(id, "fit_failed");
+            return;
+        }
+        ArmAxis axis = reach;
+        axis.address = ROBOT_X_ID;
+        axis.minMm = rIn;
+        axis.maxMm = rOut;
+        axis.mmPerRev = fit.mmPerRev;
+        axis.zeroMm = fit.interceptMm;
+        if (axis.rpm == 0u) axis.rpm = 60u;
+        if (!Calibration_ApplyXLimit(&axis, xLimit.outerCounts, xLimit.outerPhase, true))
+        {
+            CalxFail(id, "save_failed");
+            return;
+        }
+        xLimit.outerMm = rOut;
+        char data[224];
+        snprintf(data, sizeof(data),
+                 "\"op\":\"set_out\",\"min_mm\":%.4f,\"max_mm\":%.4f,"
+                 "\"mm_per_rev\":%.5f,\"zero_mm\":%.5f",
+                 (double)rIn, (double)rOut, (double)fit.mmPerRev, (double)fit.interceptMm);
+        Send("calx_done", &id, true, data);
+        return;
+    }
+    if (!strcmp(op, "status"))
+    {
+        if (xLimit.active) { CalxFail(id, "busy"); return; }
+        char minBuf[24], maxBuf[24], scaleBuf[24], zeroBuf[24];
+        CalxJsonFloat(minBuf, sizeof(minBuf), reach.minMm);
+        CalxJsonFloat(maxBuf, sizeof(maxBuf), reach.maxMm);
+        CalxJsonFloat(scaleBuf, sizeof(scaleBuf), reach.mmPerRev);
+        CalxJsonFloat(zeroBuf, sizeof(zeroBuf), reach.zeroMm);
+        char data[256];
+        snprintf(data, sizeof(data),
+                 "\"op\":\"status\",\"has_saved\":%s,\"aligned\":%s,"
+                 "\"inner_ready\":%s,\"outer_ready\":%s,"
+                 "\"min_mm\":%s,\"max_mm\":%s,\"mm_per_rev\":%s,\"zero_mm\":%s",
+                 Calibration_XLimitSaved() ? "true" : "false",
+                 ArmEncoder_HasReference(ROBOT_X_ID) && isfinite(reach.zeroMm) ? "true" : "false",
+                 xLimit.innerValid ? "true" : "false",
+                 xLimit.outerValid ? "true" : "false",
+                 minBuf, maxBuf, scaleBuf, zeroBuf);
+        Send("calx_done", &id, true, data);
+        return;
+    }
+    CalxFail(id, "bad_op");
 }
 
 static void Dispatch(const Request *request)
@@ -371,7 +560,7 @@ static void Dispatch(const Request *request)
         motorTest.startCounts = 0;
         return;
     }
-    if (active.type != CMD_UNKNOWN || motorTest.active)
+    if (active.type != CMD_UNKNOWN || motorTest.active || xLimit.active)
     {
         Fail(request->type, request->id, "dispatch", "busy");
         return;
@@ -384,6 +573,11 @@ static void Dispatch(const Request *request)
             Fail(request->type, request->id, "prepare", "deck_reconcile");
             return;
         }
+    }
+    if (request->type == CMD_CALX)
+    {
+        HandleCalx(request);
+        return;
     }
 
     active.committed = false;
@@ -521,6 +715,57 @@ static void PollTransfer(void)
 
 static void PollAction(bool monitorBusy)
 {
+    if (xLimit.active)
+    {
+        if (HAL_GetTick() - xLimit.startedMs >= ROBOT_X_LIMIT_TIMEOUT_MS)
+        {
+            ArmLimit_Abort();
+            xLimit.active = false;
+            CalxFail(xLimit.id, "timeout");
+            return;
+        }
+        if (monitorBusy) return;
+        const char *reason = NULL;
+        HAL_StatusTypeDef status = ArmLimit_Step(&reason);
+        if (status == HAL_BUSY) return;
+        uint32_t id = xLimit.id;
+        uint8_t direction = xLimit.direction;
+        xLimit.active = false;
+        if (status != HAL_OK)
+        {
+            CalxFail(id, reason ? reason : "homing_failed");
+            return;
+        }
+        int64_t counts = ArmLimit_Counts();
+        uint16_t phase = ArmLimit_Phase();
+        char data[224];
+        if (direction == ZDT_MOTOR_DIR_CW)
+        {
+            xLimit.innerCounts = counts;
+            xLimit.innerPhase = phase;
+            xLimit.innerValid = true;
+            xLimit.outerValid = false;
+            bool aligned = false;
+            if (Calibration_XLimitSaved() && Calibration_AlignSavedXLimit(counts, phase))
+            {
+                aligned = true;
+                xLimit.innerMm = reach.minMm;
+            }
+            snprintf(data, sizeof(data),
+                     "\"op\":\"home_in\",\"counts\":%ld,\"phase\":%u,\"aligned\":%s",
+                     (long)counts, (unsigned)phase, aligned ? "true" : "false");
+        }
+        else
+        {
+            xLimit.outerCounts = counts;
+            xLimit.outerPhase = phase;
+            xLimit.outerValid = true;
+            snprintf(data, sizeof(data), "\"op\":\"home_out\",\"counts\":%ld,\"phase\":%u",
+                     (long)counts, (unsigned)phase);
+        }
+        Send("calx_done", &id, true, data);
+        return;
+    }
     if (Operator_Holding())
     {
         const char *fault = Operator_Service();
@@ -600,7 +845,8 @@ void Robot_Poll(void)
     }
 
     DM_Poll();
-    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving, HAL_GetTick());
+    HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving || xLimit.active,
+                     HAL_GetTick());
     /* 限制单轮工作量，连续输入时也能运行本地动作状态机。 */
     uint8_t byte;
     for (unsigned i = 0; i < 256 && RobotUart_Read(IMU_PORT, &byte); ++i)
@@ -621,7 +867,10 @@ void Robot_Poll(void)
         return;
     }
     bool idle = !HostControlsMotion() && !Calibration_Active();
-    bool monitorBusy = ZDT_MonitorPoll((!HostControlsMotion() || Operator_WaitingForLook()) &&
+    /* 限位探测独占步进总线：暂停后台 ZDT 轮询，避免抢总线或提前清堵转。 */
+    bool monitorBusy = false;
+    if (!xLimit.active)
+        monitorBusy = ZDT_MonitorPoll((!HostControlsMotion() || Operator_WaitingForLook()) &&
                                       !Calibration_Active(), idle);
     Calibration_Poll(!HostControlsMotion(), monitorBusy);
     if (!Calibration_Active()) PollAction(monitorBusy);

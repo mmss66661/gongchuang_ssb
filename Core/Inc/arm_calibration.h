@@ -42,4 +42,9 @@ const CalView *Calibration_View(void);
 bool Calibration_CadPending(uint8_t id);
 HAL_StatusTypeDef Calibration_PollCadReference(uint8_t id, bool start);
 
+/* X 轴两端硬限位标定（串口 calx 命令使用）。 */
+bool Calibration_XLimitSaved(void);
+bool Calibration_ApplyXLimit(const ArmAxis *axis, int64_t counts, uint16_t phase, bool save);
+bool Calibration_AlignSavedXLimit(int64_t counts, uint16_t phase);
+
 #endif

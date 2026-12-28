@@ -9,6 +9,7 @@ extern const uint32_t _calib_start[], _calib_end[];
 enum { TAG, MIN_MM, MAX_MM, SCALE, CHECKSUM, COMMIT, RECORD_WORDS };
 #define RECORD_TAG 0x41520200u
 #define PROJECTED_X_TAG 0x41520300u
+#define LIMIT_X_TAG 0x41520400u
 #define RECORD_VALID 0x43414c31u
 #define TRAY_TAG_V2  0x54520100u
 #define GRIP_TAG_V4  0x53560400u
@@ -16,6 +17,7 @@ enum { TAG, MIN_MM, MAX_MM, SCALE, CHECKSUM, COMMIT, RECORD_WORDS };
 static uintptr_t nextAddress;
 static uint16_t angles[SERVO_POINTS];
 static bool gripDefaults;
+static bool limitXSaved;
 /* 新料盘使用实测三槽，忽略前一版试调记录。夹爪保留独立标签。 */
 static uint32_t ServoTag(ServoPoint point)
 {
@@ -52,10 +54,11 @@ static uint32_t Checksum(const uint32_t *words)
     return hash;
 }
 
-static void Restore(const uint32_t *record, ArmAxis *axis)
+static bool Restore(const uint32_t *record, ArmAxis *axis)
 {
     bool oldX = axis->address == ROBOT_X_ID && record[TAG] == (RECORD_TAG | ROBOT_X_ID);
-    if (!oldX && record[TAG] != AxisTag(axis)) return;
+    bool limitX = axis->address == ROBOT_X_ID && record[TAG] == (LIMIT_X_TAG | ROBOT_X_ID);
+    if (!oldX && !limitX && record[TAG] != AxisTag(axis)) return false;
     ArmAxis restored = *axis;
     memcpy(&restored.minMm, record + MIN_MM, sizeof(float));
     memcpy(&restored.maxMm, record + MAX_MM, sizeof(float));
@@ -72,7 +75,9 @@ static void Restore(const uint32_t *record, ArmAxis *axis)
     {
         restored.zeroMm = NAN;
         *axis = restored;
+        return true;
     }
+    return false;
 }
 
 static void CacheAxisRecord(const uint32_t *record);
@@ -82,6 +87,7 @@ void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
     uint32_t record[RECORD_WORDS];
     for (unsigned p = 0; p < SERVO_POINTS; ++p) angles[p] = SERVO_UNSET;
     gripDefaults = true;
+    limitXSaved = false;
     nextAddress = (uintptr_t)_calib_start;
     while (nextAddress + sizeof(record) <= (uintptr_t)_calib_end)
     {
@@ -93,7 +99,11 @@ void CalibrationStore_Load(ArmAxis *z, ArmAxis *x)
         {
             CacheAxisRecord(record);
             Restore(record, z);
-            Restore(record, x);
+            bool xRestored = Restore(record, x);
+            bool isLimitX = record[TAG] == (LIMIT_X_TAG | ROBOT_X_ID);
+            bool isX = isLimitX || record[TAG] == (PROJECTED_X_TAG | ROBOT_X_ID) ||
+                       record[TAG] == (RECORD_TAG | ROBOT_X_ID);
+            if (isX && xRestored) limitXSaved = isLimitX;
             uint32_t index = record[TAG] & 0xffu;
             if (record[TAG] == GRIP_CLEAR) ForgetGrip();
             else if (index < SERVO_POINTS && record[TAG] == ServoTag((ServoPoint)index) &&
@@ -110,7 +120,9 @@ static uint32_t savedAxisRecords[2][RECORD_WORDS];
 
 static void CacheAxisRecord(const uint32_t *record)
 {
-    if ((record[TAG] & 0xffffff00u) == PROJECTED_X_TAG || record[TAG] == (RECORD_TAG | ROBOT_X_ID))
+    if ((record[TAG] & 0xffffff00u) == PROJECTED_X_TAG ||
+        (record[TAG] & 0xffffff00u) == LIMIT_X_TAG ||
+        record[TAG] == (RECORD_TAG | ROBOT_X_ID))
     {
         memcpy(savedAxisRecords[0], record, sizeof(savedAxisRecords[0]));
         savedAxisValid[0] = true;
@@ -213,6 +225,26 @@ bool CalibrationStore_Save(const ArmAxis *axis)
     memcpy(record + MAX_MM, &axis->maxMm, sizeof(float));
     memcpy(record + SCALE, &axis->mmPerRev, sizeof(float));
     return Append(record);
+}
+
+bool CalibrationStore_SaveLimitX(const ArmAxis *axis)
+{
+    if (!axis || axis->address != ROBOT_X_ID ||
+        !isfinite(axis->minMm) || !isfinite(axis->maxMm) ||
+        !(axis->minMm < axis->maxMm) || !isfinite(axis->mmPerRev) || axis->mmPerRev == 0.0f)
+        return false;
+    uint32_t record[RECORD_WORDS] = {LIMIT_X_TAG | axis->address};
+    memcpy(record + MIN_MM, &axis->minMm, sizeof(float));
+    memcpy(record + MAX_MM, &axis->maxMm, sizeof(float));
+    memcpy(record + SCALE, &axis->mmPerRev, sizeof(float));
+    if (!Append(record)) return false;
+    limitXSaved = true;
+    return true;
+}
+
+bool CalibrationStore_HasLimitX(void)
+{
+    return limitXSaved;
 }
 uint16_t CalibrationStore_GetAngle(ServoPoint point)
 {

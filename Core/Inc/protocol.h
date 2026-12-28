@@ -8,7 +8,7 @@
 
 typedef enum
 {
-    CMD_UNKNOWN, CMD_PING, CMD_STOP, CMD_MOVE, CMD_TURN, CMD_ACTUATE, CMD_DISPLAY, CMD_MOTOR
+    CMD_UNKNOWN, CMD_PING, CMD_STOP, CMD_MOVE, CMD_TURN, CMD_ACTUATE, CMD_DISPLAY, CMD_MOTOR, CMD_CALX
 } Command;
 
 typedef enum
@@ -29,6 +29,9 @@ typedef struct
     float x, y, z;             /* 51~55 用米，56~57 用 X 单圈、达妙角度、Z 锁定单圈 */
     float angle, speed;        /* 度，度/秒 */
     const char *text;          /* 指向原行内解码的 UTF-8，下一行开始时失效 */
+    const char *op;            /* calx 子命令：home_in / home_out / set_in / set_out / status */
+    float mm;                  /* calx set_in / set_out 的夹持点回转半径（毫米） */
+    bool hasMm;
 } Request;
 
 /* 原地解析一个以 NUL 结尾的 JSON 行。失败时仍可用 hasId 回送请求级错误。 */

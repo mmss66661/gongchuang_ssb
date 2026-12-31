@@ -34,9 +34,10 @@ extern ArmAxis lift, reach;
 /* 实测 look 位达妙反馈 +90° 时机械臂朝车右（云台系 -90°，相机在云台右侧约 0.142 m）。
  * 三环标定（60°~120° 五姿态相机轨迹拟合，残差 1.1 mm）得相机方向 = 反馈角 - 175.2°，
  * 再扣相机/夹爪侧偏 4.1° 得机架朝向 = 反馈角 - 179.3°；旧示教“夹爪朝车右时反馈 +90°”
- * 亦对应零角 180°。输出轴直连，逆时针转动时反馈增加，故车头 0° 对应反馈约 179.1°。 */
+ * 亦对应零角 180°。输出轴直连，逆时针转动时反馈增加，故车头 0° 对应反馈约 179.1°。
+ * 2026-12-31 按实车放料位置再整体 +1.5°，取 180.6°。 */
 #define ARM_YAW_RATIO        1.0f
-#define ARM_YAW_ZERO_DEG     179.1f
+#define ARM_YAW_ZERO_DEG     180.6f
 #define ARM_YAW_SPEED_DPS    75.0f
 #define ARM_LOOK_YAW_SPEED_DPS 75.0f
 #define ARM_LOOK_READY_MS    1200u

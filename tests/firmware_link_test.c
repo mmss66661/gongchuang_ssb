@@ -670,17 +670,17 @@ static void CheckYawSafeZone(void)
     dm.positionRad = 90.0f / 57.29577951f;
     poll(12);
     unsigned beforeLift = liftMoves;
-    /* 目标朝向反馈角 355.9° 落在元件区，必须直接拒绝且不启动运动。 */
+    /* 目标朝向反馈角 357.4° 落在元件区，必须直接拒绝且不启动运动。 */
     send("{\"t\":\"actuate\",\"id\":131,\"mech\":5,\"code\":55,"
          "\"params\":{\"x\":-0.19,\"y\":0.0,\"z\":0.155}}\n",4);
     expect("target_out_of_range");
     assert(liftMoves == beforeLift);
-    /* 蓝环（反馈约 50°）转示教料盘点（反馈约 241.4°）不能经 0° 穿过元件区，
-     * 应选正向 +191.4° 的等效分支而不是 -168.6°。 */
+    /* 蓝环（反馈约 50°）转示教料盘点（反馈约 242.9°）不能经 0° 穿过元件区，
+     * 应选正向 +192.9° 的等效分支而不是 -167.1°。 */
     send("{\"t\":\"actuate\",\"id\":132,\"mech\":5,\"code\":53,"
          "\"params\":{\"x\":-0.1405,\"y\":-0.1906,\"z\":0.0}}\n",260);
     expect("\"stage\":\"loaded\"");
-    assert(fabsf(dm.positionRad * 57.29577951f - 241.355f) < 0.5f);
+    assert(fabsf(dm.positionRad * 57.29577951f - 242.855f) < 0.5f);
     send("{\"t\":\"stop\",\"id\":133,\"mech\":5}\n",2);
 }
 #endif
@@ -877,9 +877,9 @@ static void CheckXLimitCalibration(void)
 
 int main(void){
 #ifndef TEST_GEOMETRY
-    /* look 位反馈 +90° 时机械臂朝车右（云台系 -90°），车头 0° 对应反馈约 179.1°。
+    /* look 位反馈 +90° 时机械臂朝车右（云台系 -90°），车头 0° 对应反馈约 180.6°。
      * 测试几何另用虚拟坐标（host_hal.h 覆盖为 -180°）。 */
-    assert(fabsf(ARM_YAW_ZERO_DEG - 179.1f) < .01f);
+    assert(fabsf(ARM_YAW_ZERO_DEG - 180.6f) < .01f);
     assert(ARM_YAW_RATIO>0);
 #endif
     buttons=128;

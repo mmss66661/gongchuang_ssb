@@ -114,12 +114,14 @@ static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, ARM_T
 
 /* PB6 按夹爪开度发指令，角度增大时脉宽减小。两端为实测，半开取脉宽中点。
  * 实测张开位为 180°（1155 us）；look 位需要再张开 15° 让开相机视野，
- * 上限放宽到 195°（按同一斜率约 1073 us），180° 及以下的标定脉宽不变。 */
+ * 上限放宽到 195°（按同一斜率约 1073 us），180° 及以下的标定脉宽不变。
+ * 实测机械闭合位约 15°（2051 us）；0°（2133 us）会继续顶住止挡，舵机持续出力。 */
 #define ARM_GRIP_OPEN_US        1155u
 #define ARM_GRIP_PARTIAL_US     1644u
 #define ARM_GRIP_CLOSE_US       2133u
 #define ARM_GRIP_HALF_DEG        90u
 #define ARM_GRIP_MAX_DEG        195u
+#define ARM_GRIP_CLOSE_DEG       15u
 #if ARM_GRIP_OPEN_US >= ARM_GRIP_PARTIAL_US || ARM_GRIP_PARTIAL_US >= ARM_GRIP_CLOSE_US
 #error "Gripper pulse widths must increase from open to closed"
 #endif

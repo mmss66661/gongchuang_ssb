@@ -258,7 +258,7 @@ uint16_t CalibrationStore_GetAngle(ServoPoint point)
     {
         case GRIP_OPEN: return ARM_GRIP_MAX_DEG;
         case GRIP_PARTIAL: return ARM_GRIP_HALF_DEG;
-        case GRIP_CLOSE: return 0;
+        case GRIP_CLOSE: return ARM_GRIP_CLOSE_DEG;
         default: return SERVO_UNSET;
     }
 }

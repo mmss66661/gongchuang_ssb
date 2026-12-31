@@ -5,3 +5,109 @@
 - 完成并验证后，用简明的中文提交说明创建 Git 提交，每次均推送到远程。默认推送到 `origin` 的同名分支，用户指定其他目标时按其要求执行。
 - 推送前检查远端进度，避免覆盖他人的提交。回复中给出提交短哈希、推送与验证结果，以及未完成项。
 - 构建缓存、凭据、本地工具、独立 STEP 和编译产物留在本地。保留两块板的固定 HEX 输出文件名。
+
+# 联机调试环境
+
+## 本机连接
+
+本机（Windows，Git Bash）同时连接 ST-Link 和 Jetson，可以在同一环境里调上下位机：
+
+- **ST-Link**：`D:\ST\STM32CubeCLT_1.19.0\STM32CubeProgrammer\bin\STM32_Programmer_CLI`
+- **Jetson**：`ssh jetson`（用户 `baimi`），上位机工程在 `/home/baimi/robocup2027_noros`
+- **串口**：Jetson 的 `/dev/ttyUSB0` 接 STM32 USART2，115200 8N1；上位机通过它和本仓库固件收发 JSON 行协议
+- **固件**：F103 输出 `HEX/F103ZET6.hex`，F407 输出 `HEX/F407ZGT6.hex`
+
+ST-Link 常用操作：
+
+```sh
+# F103 烧录并复位（F407 换固定 HEX 文件名）
+"D:/ST/STM32CubeCLT_1.19.0/STM32CubeProgrammer/bin/STM32_Programmer_CLI" \
+  -c port=SWD mode=NORMAL -w HEX/F103ZET6.hex -v -rst
+
+# 只复位 MCU
+"D:/ST/STM32CubeCLT_1.19.0/STM32CubeProgrammer/bin/STM32_Programmer_CLI" \
+  -c port=SWD mode=NORMAL -rst
+
+# 热插拔读取 RAM
+"D:/ST/STM32CubeCLT_1.19.0/STM32CubeProgrammer/bin/STM32_Programmer_CLI" \
+  -c port=SWD mode=HOTPLUG -u 0x20000010 40 build/ram.bin
+```
+
+注意：
+
+- 烧录时保留 F103 Flash 标定区（`0x0807C000`，16 KB），不要全片擦除；用 HEX 写入即可，勿用整片擦除命令。
+- 烧录/复位后要用 `mode=NORMAL -rst`，只用 `mode=UR -rst` 后串口可能无响应。
+- 上电/复位后，若 Flash 已有 X 轴限位标定，固件会自动先抬 Z 再回 X 内端，约十几秒；期间 `calx` 返回 `busy`。自动准备完成后 `ping` 应显示 `arm_calibrated=true`。
+- 复位会清空 MCU RAM 内的装车计数 `count`。正式跑取放测试前保持 `count=0`，否则槽位会顺延甚至 `deck_full`。
+- `calx disable` 后 Z 轴无抱闸，会掉到机械底限位；松开机械臂前必须先托住或放到低处。
+
+## 上下位机串口通信
+
+- 上位机默认使用 `/dev/ttyUSB0` 和 115200 波特率；同一时刻只能有一个进程占用串口。跑上位机脚本前先停掉 `robocmd`，用 `robocmd` 前先停掉上位机脚本和 locator。
+- 协议是 JSON 行；固件回复 `{"t":"event","kind":"...","id":...,"ok":...,"data":{...}}`。
+- 常用请求：`{"t":"ping"}`、`{"t":"stop","id":N}`、`{"t":"actuate","mech":5,"code":51..58,"params":{...}}`、`{"t":"motor","mech":1..6,"x":脉冲,"y":方向,"speed":rpm}`。
+- 51/53 装车（外部点→料盘），52/54 卸车（料盘→外部点），51～55 的 x/y/z 单位为米；55 用 `{"x":0,"y":0,"z":0.25}` 回固定 look 位。
+- 上位机会持续发心跳；`ping` 超过约 0.5 s 无 pong 会被视为失联。手动调试时注意保持心跳或及时发命令。
+
+本仓库自带的串口工具：
+
+- 本机副本 `build/robocmd.py`，Jetson 副本 `/tmp/robocmd.py`（两边内容一致）。
+- 常用：
+  ```sh
+  ssh jetson "python3 /tmp/robocmd.py ping"
+  ssh jetson "python3 /tmp/robocmd.py calx status"
+  ssh jetson "python3 /tmp/robocmd.py calx pose"
+  ssh jetson "python3 /tmp/robocmd.py calx disable"
+  ssh jetson "python3 /tmp/robocmd.py calx home_in"
+  ssh jetson "python3 /tmp/robocmd.py move 0.064778 0.137185 0.13577 40"
+  ssh jetson "python3 /tmp/robocmd.py move 0 0 0.25 40"
+  ssh jetson "python3 /tmp/robocmd.py raw '{\"t\":\"actuate\",\"mech\":5,\"code\":51,\"params\":{\"x\":0.19,\"y\":0.01,\"z\":0.115}}' 60"
+  ```
+- `calx disable`：X/Z/达妙失能，供手动示教。
+- `calx pose`：读取当前示教姿态，返回 `r/h/bz/x/y/fb/bd/xc/zc/xp/zp/xf/zf`；失能清基准后仍会按最近有效标定或 CAD 基准换算。
+- `calx home_in`：X 内端硬限位回零；`calx set_in/set_out` 用于 X 限位标定。
+- `calx status`：查看 X 限位标定、`aligned`、`auto_home` 等。
+- `robocmd.py` 的 `move` 是 55 号 `operator.move`，参数单位米；`stop 5` 分支没有带 id，等待回包会超时但命令已发出。
+
+## Jetson 上位机
+
+- 工程路径：`/home/baimi/robocup2027_noros`
+- Python：优先 `.venv/bin/python`（Python 3.11）；系统 python 版本低时测试脚本会自动切到 `.venv`。
+- 主要模块：`action.py`、`mission.py`、`config/robot.yaml`、`locator/`、`vision/`、`test/`。
+- 默认串口配置 `/dev/ttyUSB0`，默认标定 `locator/out/locator_calib.yaml`。
+- 相机：`/dev/video0`（Jetson 上用 `ffmpeg -f v4l2 -video_size 640x360 -i /dev/video0 -frames:v 1 -y /tmp/x.jpg` 抓图）。
+- 三环检测程序由 `test/run_ring_test.sh` 编译/启动，产物 `test/build/test_ring_detect`；locator 服务 `locator/build/locator --server --calib ... --config ...`。
+- 上位机工程有自己的本地修改和未提交文件；修改前先 `cd /home/baimi/robocup2027_noros && git status`，不要覆盖用户本地改动。
+
+常用测试脚本（在 `/home/baimi/robocup2027_noros` 下运行）：
+
+```sh
+# 三环取回装车，再从车上取回放到三环（完整往返）
+.venv/bin/python test/test_ring_retrieve_place.py
+# 可选参数：--colors 红,黄,蓝 --rings 1,2,3 --place-rings 3,2,1
+# --zone rough|staging --start-zone 1|2 --calib ... --auto-calib --source auto
+
+# 单次/三环定点抓取，默认 dry-run；加 --execute 才实际动作
+.venv/bin/python test/test_ring_grab.py --execute --rings 1,2,3
+
+# 其他：look 位、底盘移动、X 限位标定、三环重定位
+.venv/bin/python test/test_look_pose.py
+.venv/bin/python test/test_chassis_move.py
+.venv/bin/python test/test_x_limit_calibrate.py
+.venv/bin/python test/test_relocalize.py
+```
+
+注意：
+
+- `test_ring_retrieve_place.py` 的当前工作区可能把第 4 步“放回环位”注释掉了；需要完整往返时可用 `git show HEAD:test/test_ring_retrieve_place.py` 取 HEAD 版本到临时副本运行，跑完删除临时文件，不要改用户脚本。
+- 脚本里的 `align_zone` 会先动底盘对位。若 `chassis.move` 报 `motor_timeout`，先逐个用 MCU `motor` 命令测 1～4 号轮驱（`mech=1..4`，`x=1` 脉冲即可）；曾出现 1 号轮驱无响应导致对位卡住。若车已人工停在目标前，可临时用 `action.slots_from_rings(loc, zone, start_zone)` 跳过底盘对位，直接用当前三环坐标完成取放。
+- 运行日志可 `tee` 到 `/tmp/xxx.log`；三环检测/定位相关日志较长，先看 `首次解算`、`取回完成`、`放置完成`、`PASS/FAIL`。
+- 测试结束后脚本通常会发全局 `stop` 回 look 位/张爪；确认机械臂和料盘状态再离开。
+
+## 当前实车参数（2026-12-31）
+
+- 料盘放料交接点 `trayPoint` 已按手动示教写入 `Core/Inc/arm_config.h`：`X=64.778 mm`、`Y=137.185 mm`、物料底面高 `105.770 mm`（夹持中心 `135.770 mm`），对应达妙反馈约 `239.84°`。
+- 料盘槽位角度使用预设：第一槽 `270°`、第二槽 `154°`、第三槽 `37°`。
+- X 轴 Flash 限位标定：`min_mm=120.5`、`max_mm=280.0`、`mm_per_rev=-124.4625`。
+- 夹爪：张开 `1155 µs`、半开 `1644 µs`、夹紧 `15°`（`2051 µs`）；`0°`/`2133 µs` 会顶住止挡。
+- 常用外部测试点：`(0.19, 0.01, 0.115) m`；look 位：`(0, 0, 0.25) m`。

@@ -147,6 +147,11 @@ HAL_StatusTypeDef ZDT_PollEnable(uint8_t id){
     ++enableCount;
     return HAL_OK;
 }
+HAL_StatusTypeDef ZDT_PollEnableState(uint8_t id,bool enabled){
+    if(enabled){disabledAxes &= ~(1u << id);++enableCount;}
+    else disabledAxes |= (1u << id);
+    return HAL_OK;
+}
 HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){*p=counts[a];return HAL_OK;}
 HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t a,int32_t p,uint16_t r,uint8_t acc){
     if(a==ROBOT_Z_ID)liftMoves++;
@@ -600,6 +605,9 @@ static void CheckRingRoundTrip(void)
 #ifndef TEST_GEOMETRY
 static void CheckAutoCadTransfer(void)
 {
+    /* 实车 X 轴有 Flash 实测限位，Z 轴仍按 CAD 基准上电配对。 */
+    savedLimitX = true;
+    savedLimitAxis = (ArmAxis){ROBOT_X_ID, -124.46253967285156f, NAN, 120.5f, 280.0f, 60};
     Calibration_Init();
     phase[ROBOT_X_ID] = 63247;
     offsets[ROBOT_X_ID] = 63000;
@@ -609,20 +617,16 @@ static void CheckAutoCadTransfer(void)
     counts[ROBOT_Z_ID] = 37963;
     dm.positionRad = 0;
     dm.state = 1;
-    assert(Calibration_CadPending(ROBOT_X_ID));
-    assert(Calibration_PollCadReference(ROBOT_X_ID, true) == HAL_BUSY);
-    assert(Calibration_PollCadReference(ROBOT_X_ID, false) == HAL_BUSY);
-    counts[ROBOT_X_ID] += 100;
-    assert(Calibration_PollCadReference(ROBOT_X_ID, false) == HAL_ERROR);
-    assert(!ArmEncoder_HasReference(ROBOT_X_ID));
-    counts[ROBOT_X_ID] -= 100;
-    for (uint8_t id = ROBOT_X_ID; id <= ROBOT_Z_ID; ++id)
-    {
-        assert(Calibration_PollCadReference(id, true) == HAL_BUSY);
-        assert(Calibration_PollCadReference(id, false) == HAL_BUSY);
-        assert(Calibration_PollCadReference(id, false) == HAL_OK);
-        assert(!Calibration_CadPending(id));
-    }
+    assert(ArmEncoder_Poll(ROBOT_X_ID) == HAL_OK);
+    assert(ArmEncoder_Poll(ROBOT_Z_ID) == HAL_OK);
+    assert(!Calibration_CadPending(ROBOT_X_ID));
+    assert(Calibration_AlignSavedXLimit(counts[ROBOT_X_ID], phase[ROBOT_X_ID]));
+    assert(ArmEncoder_ReferenceMatches(ROBOT_X_ID, counts[ROBOT_X_ID], phase[ROBOT_X_ID]));
+    assert(Calibration_CadPending(ROBOT_Z_ID));
+    assert(Calibration_PollCadReference(ROBOT_Z_ID, true) == HAL_BUSY);
+    assert(Calibration_PollCadReference(ROBOT_Z_ID, false) == HAL_BUSY);
+    assert(Calibration_PollCadReference(ROBOT_Z_ID, false) == HAL_OK);
+    assert(!Calibration_CadPending(ROBOT_Z_ID));
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID, counts[ROBOT_Z_ID], 71263));
     assert(Operator_Calibrated());
     unsigned before = liftMoves;
@@ -671,12 +675,12 @@ static void CheckYawSafeZone(void)
          "\"params\":{\"x\":-0.19,\"y\":0.0,\"z\":0.155}}\n",4);
     expect("target_out_of_range");
     assert(liftMoves == beforeLift);
-    /* 蓝环（反馈约 50°）转料盘（反馈约 267°）不能经 0° 穿过元件区，
-     * 应选正向 +216° 的等效分支而不是 -143°。 */
+    /* 蓝环（反馈约 50°）转示教料盘点（反馈约 239.8°）不能经 0° 穿过元件区，
+     * 应选正向 +189.8° 的等效分支而不是 -170.2°。 */
     send("{\"t\":\"actuate\",\"id\":132,\"mech\":5,\"code\":53,"
          "\"params\":{\"x\":-0.1405,\"y\":-0.1906,\"z\":0.0}}\n",260);
     expect("\"stage\":\"loaded\"");
-    assert(fabsf(dm.positionRad * 57.29577951f - 266.6704f) < 0.5f);
+    assert(fabsf(dm.positionRad * 57.29577951f - 239.836f) < 0.5f);
     send("{\"t\":\"stop\",\"id\":133,\"mech\":5}\n",2);
 }
 #endif

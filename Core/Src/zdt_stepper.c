@@ -263,6 +263,11 @@ HAL_StatusTypeDef ZDT_PollEnable(uint8_t address)
     return Enable(address, true, true);
 }
 
+HAL_StatusTypeDef ZDT_PollEnableState(uint8_t address, bool enabled)
+{
+    return Enable(address, enabled, true);
+}
+
 HAL_StatusTypeDef ZDT_Stepper_SetVelocity(uint8_t address,
                                           uint8_t direction,
                                           uint16_t speedRpm,

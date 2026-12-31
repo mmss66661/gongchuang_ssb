@@ -88,6 +88,7 @@ HAL_StatusTypeDef ZDT_PollReadConfig(uint8_t address, uint8_t config[28]);
 HAL_StatusTypeDef ZDT_PollWriteConfig(uint8_t address, const uint8_t config[28], bool save);
 HAL_StatusTypeDef ZDT_PollReadVoltage(uint8_t address, uint16_t *mV);
 HAL_StatusTypeDef ZDT_PollEnable(uint8_t address);
+HAL_StatusTypeDef ZDT_PollEnableState(uint8_t address, bool enabled);
 HAL_StatusTypeDef ZDT_PollJog(uint8_t address, uint8_t direction, uint16_t pulses);
 HAL_StatusTypeDef ZDT_PollMoveRelative(uint8_t address, uint8_t direction, uint16_t rpm,
                                        uint8_t acceleration, uint32_t pulses);

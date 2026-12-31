@@ -406,6 +406,77 @@ static bool BeginXAutoHome(void)
     return true;
 }
 
+static HAL_StatusTypeDef PollAxisEnable(uint8_t address, bool enabled)
+{
+    uint32_t start = HAL_GetTick();
+    HAL_StatusTypeDef status;
+    while ((status = ZDT_PollEnableState(address, enabled)) == HAL_BUSY)
+    {
+        if (HAL_GetTick() - start > 200u) return HAL_TIMEOUT;
+        HAL_Delay(1);
+    }
+    return status;
+}
+
+static HAL_StatusTypeDef PollAxisPosition(uint8_t address, int64_t *counts)
+{
+    uint32_t start = HAL_GetTick();
+    HAL_StatusTypeDef status;
+    while ((status = ZDT_PollPosition(address, counts)) == HAL_BUSY)
+    {
+        if (HAL_GetTick() - start > 200u) return HAL_TIMEOUT;
+        HAL_Delay(1);
+    }
+    return status;
+}
+
+static HAL_StatusTypeDef PollAxisFlags(uint8_t address, uint8_t *flags)
+{
+    uint32_t start = HAL_GetTick();
+    HAL_StatusTypeDef status;
+    while ((status = ZDT_PollFlags(address, flags)) == HAL_BUSY)
+    {
+        if (HAL_GetTick() - start > 200u) return HAL_TIMEOUT;
+        HAL_Delay(1);
+    }
+    return status;
+}
+
+static HAL_StatusTypeDef PollAxisEncoder(uint8_t address, uint16_t *phase)
+{
+    uint32_t start = HAL_GetTick();
+    HAL_StatusTypeDef status;
+    while ((status = ZDT_PollEncoder(address, phase)) == HAL_BUSY)
+    {
+        if (HAL_GetTick() - start > 200u) return HAL_TIMEOUT;
+        HAL_Delay(1);
+    }
+    return status;
+}
+
+/* 示教时电机已失能，编码器基准会被清除；按最近有效标定或 CAD 基准从原始计数换算。 */
+static bool PoseAxisMm(uint8_t id, int64_t counts, uint16_t phase, float *mm)
+{
+    ArmAxis axis;
+    if (!mm) return false;
+    if (Calibration_SavedAxis(id, &axis) && isfinite(axis.zeroMm) &&
+        isfinite(axis.mmPerRev) && axis.mmPerRev != 0.0f)
+    {
+        float motorMm = Kin_AxisMm((KinScale){axis.mmPerRev, axis.zeroMm},
+                                   counts, ZDT_POSITION_COUNTS_PER_REV);
+        *mm = ArmMeasuredCoordinate(id, motorMm);
+        return isfinite(*mm);
+    }
+    axis = id == ROBOT_X_ID ? reach : lift;
+    int32_t position;
+    if (!ArmCadPosition(id, (int32_t)phase, counts, &position) ||
+        !ArmCadFit(&axis, position, counts)) return false;
+    float motorMm = Kin_AxisMm((KinScale){axis.mmPerRev, axis.zeroMm},
+                               counts, ZDT_POSITION_COUNTS_PER_REV);
+    *mm = ArmMeasuredCoordinate(id, motorMm);
+    return isfinite(*mm);
+}
+
 static void HandleCalx(const Request *request)
 {
     const char *op = request->op ? request->op : "";
@@ -538,6 +609,73 @@ static void HandleCalx(const Request *request)
                  "\"mm_per_rev\":%s,\"zero_mm\":%s",
                  inBuf, outBuf, scaleBuf, zeroBuf);
         Send("calx_done", &id, true, data);
+        return;
+    }
+    if (!strcmp(op, "disable"))
+    {
+        /* 示教前释放机构：达妙失能，X/Z 步进失能，可用手推动。 */
+        if (busy || AutoSequenceActive()) { CalxFail(id, "busy"); return; }
+        if (Operator_Holding() && Operator_Stop() != HAL_OK)
+        {
+            CalxFail(id, "stop_failed");
+            return;
+        }
+        bool dm = DM_Stop();
+        HAL_StatusTypeDef sx = PollAxisEnable(ROBOT_X_ID, false);
+        HAL_StatusTypeDef sz = PollAxisEnable(ROBOT_Z_ID, false);
+        char data[96];
+        snprintf(data, sizeof(data), "\"op\":\"disable\",\"dm\":%s,\"x\":%s,\"z\":%s",
+                 dm ? "true" : "false", sx == HAL_OK ? "true" : "false",
+                 sz == HAL_OK ? "true" : "false");
+        Send("calx_done", &id, dm && sx == HAL_OK && sz == HAL_OK, data);
+        return;
+    }
+    if (!strcmp(op, "pose"))
+    {
+        /* 读取当前示教姿态：X 半径、Z 夹持中心高度和达妙角度，换算云台系坐标。 */
+        if (busy || AutoSequenceActive()) { CalxFail(id, "busy"); return; }
+        int64_t xCounts = 0, zCounts = 0;
+        float radius = NAN, height = NAN;
+        uint8_t xFlags = 0, zFlags = 0;
+        uint16_t xPhase = 0, zPhase = 0;
+        bool okXC = PollAxisPosition(ROBOT_X_ID, &xCounts) == HAL_OK;
+        bool okZC = PollAxisPosition(ROBOT_Z_ID, &zCounts) == HAL_OK;
+        bool okXF = PollAxisFlags(ROBOT_X_ID, &xFlags) == HAL_OK;
+        bool okZF = PollAxisFlags(ROBOT_Z_ID, &zFlags) == HAL_OK;
+        bool okXP = PollAxisEncoder(ROBOT_X_ID, &xPhase) == HAL_OK;
+        bool okZP = PollAxisEncoder(ROBOT_Z_ID, &zPhase) == HAL_OK;
+        bool okX = okXC && okXP && PoseAxisMm(ROBOT_X_ID, xCounts, xPhase, &radius);
+        bool okZ = okZC && okZP && PoseAxisMm(ROBOT_Z_ID, zCounts, zPhase, &height);
+        DmFeedback dm = DM_Read();
+        float feedback = dm.angleValid ? dm.positionRad * 57.29577951f : NAN;
+        float body = isfinite(feedback)
+                   ? (feedback - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO : NAN;
+        float s = isfinite(radius) ? ArmMotorCoordinate(ROBOT_X_ID, radius) : NAN;
+        float xMm = isfinite(s) && isfinite(body)
+                  ? s * cosf(body * 0.01745329252f) - GEO_TIP_SIDE_MM * sinf(body * 0.01745329252f)
+                  : NAN;
+        float yMm = isfinite(s) && isfinite(body)
+                  ? s * sinf(body * 0.01745329252f) + GEO_TIP_SIDE_MM * cosf(body * 0.01745329252f)
+                  : NAN;
+        char xb[16], yb[16], rb[16], hb[16], fb[16], bb[16], db[16];
+        CalxJsonFixed(xb, sizeof(xb), xMm, 3u);
+        CalxJsonFixed(yb, sizeof(yb), yMm, 3u);
+        CalxJsonFixed(rb, sizeof(rb), radius, 3u);
+        CalxJsonFixed(hb, sizeof(hb), height, 3u);
+        CalxJsonFixed(fb, sizeof(fb), feedback, 3u);
+        CalxJsonFixed(bb, sizeof(bb), body, 3u);
+        CalxJsonFixed(db, sizeof(db), height - ARM_GRIP_OFFSET_MM, 3u);
+        char data[300];
+        snprintf(data, sizeof(data),
+                 "\"op\":\"pose\",\"ox\":%s,\"oz\":%s,\"r\":%s,\"h\":%s,\"bz\":%s,"
+                 "\"fb\":%s,\"bd\":%s,\"x\":%s,\"y\":%s,"
+                 "\"xc\":%ld,\"zc\":%ld,\"xp\":%u,\"zp\":%u,"
+                 "\"xf\":%u,\"zf\":%u,\"fx\":%s,\"fz\":%s",
+                 okX ? "true" : "false", okZ ? "true" : "false", rb, hb, db, fb, bb,
+                 xb, yb, (long)xCounts, (long)zCounts,
+                 (unsigned)xPhase, (unsigned)zPhase, (unsigned)xFlags, (unsigned)zFlags,
+                 okXF ? "true" : "false", okZF ? "true" : "false");
+        Send("calx_done", &id, okX && okZ && dm.angleValid, data);
         return;
     }
     if (!strcmp(op, "status"))

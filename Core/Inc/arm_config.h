@@ -109,8 +109,10 @@ extern ArmAxis lift, reach;
 #define ARM_AXIS_TOL_MM      0.5f
 #define ARM_AXIS_ACCELERATION 100u
 
-/* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度（相对地面抓持点），单位 mm。 */
-static const ArmPoint trayPoint = {GEO_CAD_SLOT1_F_MM, GEO_CAD_SLOT1_L_MM, ARM_TRAY_BASE_Z_MM};
+/* 料盘把三个槽转到同一个交接位置。相对云台的 X、Y 和物料底面高度（相对地面抓持点），单位 mm。
+ * 2026-12-31 手动示教实测：X=64.78、Y=137.19，夹持中心高 135.77 mm（底面 105.77 mm），
+ * 达妙反馈 239.84°（机体 60.74°）。上方 ARM_TRAY_* 仍是上电 CAD 基准锚点，不随示教点改动。 */
+static const ArmPoint trayPoint = {64.778f, 137.185f, 105.770f};
 
 /* PB6 按夹爪开度发指令，角度增大时脉宽减小。两端为实测，半开取脉宽中点。
  * 实测张开位为 180°（1155 us）；look 位需要再张开 15° 让开相机视野，

@@ -48,5 +48,7 @@ bool Calibration_ApplyXLimit(const ArmAxis *axis,
                              int64_t innerCounts, uint16_t innerPhase,
                              int64_t outerCounts, uint16_t outerPhase, bool save);
 bool Calibration_AlignSavedXLimit(int64_t counts, uint16_t phase);
+/* 读取最近一次有效轴标定（不受失能后基准清除影响），供示教姿态换算使用。 */
+bool Calibration_SavedAxis(uint8_t id, ArmAxis *axis);
 
 #endif

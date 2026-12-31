@@ -894,3 +894,12 @@ void Calibration_Poll(bool idle, bool monitorBusy)
     ScanKeys(now, idle);
     if (idle && !monitorBusy && IsJogPage()) ServiceAxis(now);
 }
+
+bool Calibration_SavedAxis(uint8_t id, ArmAxis *axis)
+{
+    if (!axis) return false;
+    if (id == ROBOT_X_ID) *axis = savedReach;
+    else if (id == ROBOT_Z_ID) *axis = savedLift;
+    else return false;
+    return true;
+}

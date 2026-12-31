@@ -216,6 +216,182 @@ static void expect(const char *s){if(!strstr(tx,s)){fprintf(stderr,"missing %s i
 #define LOOK "{\"t\":\"actuate\",\"id\":11,\"mech\":5,\"name\":\"operator\",\"code\":55,\"params\":{\"x\":0,\"y\":0,\"z\":0.25}}\n"
 #define FETCH "{\"t\":\"actuate\",\"id\":12,\"mech\":5,\"code\":51,\"params\":{\"x\":0.18,\"y\":-0.05,\"z\":0.06}}\n"
 #define MOVE "{\"t\":\"actuate\",\"id\":13,\"mech\":5,\"code\":55,\"params\":{\"x\":0.18,\"y\":-0.05,\"z\":0.06}}\n"
+
+static void CheckStart(void)
+{
+    send("{\"t\":\"stop\",\"id\":400}\n", 2);
+    send("{\"t\":\"start\",\"id\":401,\"op\":\"poll\"}\n", 2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"not_armed\"");
+
+    buttons = 1;
+    send("{\"t\":\"start\",\"id\":402,\"op\":\"dual\"}\n", 2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":true");
+    expect("\"zone\":0,\"selected\":0");
+    poll(10);
+    send("{\"t\":\"start\",\"id\":403,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":0,\"selected\":0");
+
+    /* 待发但未发车前拒绝所有运动、机构和标定命令。 */
+    unsigned armedStops=stops, armedWheels=wheelMoves, armedJog=jog;
+    unsigned armedLift=liftMoves, armedServo=servo, armedYaw=yawWrites;
+    send("{\"t\":\"move\",\"id\":420,\"x\":1,\"y\":0}\n", 2);
+    expect("\"kind\":\"move_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"start_armed\"");
+    send("{\"t\":\"turn\",\"id\":421,\"angle\":90,\"speed\":60}\n", 2);
+    expect("\"kind\":\"turn_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"start_armed\"");
+    send("{\"t\":\"motor\",\"id\":422,\"mech\":1,\"x\":1,\"y\":0,\"speed\":30}\n", 2);
+    expect("\"kind\":\"motor_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"start_armed\"");
+    send("{\"t\":\"calx\",\"id\":423,\"op\":\"status\"}\n", 2);
+    expect("\"kind\":\"calx_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"start_armed\"");
+    send(LOOK, 2);
+    expect("\"kind\":\"actuate_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"start_armed\"");
+    assert(stops==armedStops && wheelMoves==armedWheels && jog==armedJog &&
+           liftMoves==armedLift && servo==armedServo && yawWrites==armedYaw);
+
+    buttons = 0;
+    poll(5);
+    buttons = 1;
+    poll(2);
+    buttons = 0;
+    poll(6);
+    buttons = 1;
+    poll(5);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":404,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":1,\"selected\":0");
+    buttons = 3;
+    send("{\"t\":\"start\",\"id\":405,\"op\":\"dual\"}\n", 2);
+    expect("\"ok\":true");
+    buttons = 0;
+    poll(6);
+    buttons = 2;
+    poll(5);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":406,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":2,\"selected\":0");
+
+    buttons = 0;
+    send("{\"t\":\"start\",\"id\":407,\"op\":\"single\"}\n", 2);
+    expect("\"zone\":0,\"selected\":1");
+    poll(3);
+    buttons = 1;
+    poll(5);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":408,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":0,\"selected\":2");
+    buttons = 3;
+    poll(8);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":409,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":0,\"selected\":2");
+    buttons = 2;
+    poll(5);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":410,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":2,\"selected\":2");
+
+    send("{\"t\":\"stop\",\"mech\":5}\n", 2);
+    send("{\"t\":\"start\",\"id\":411,\"op\":\"poll\"}\n", 2);
+    expect("\"ok\":true");
+    expect("\"zone\":2,\"selected\":2");
+
+    send("{\"t\":\"start\",\"id\":412,\"op\":\"dual\"}\n", 2);
+    expect("\"zone\":0,\"selected\":0");
+    buttons = 128;
+    poll(2);
+    expect("\"kind\":\"mcu_error\",\"ok\":false,\"data\":{\"reason\":\"key_stop\"");
+    buttons = 0;
+    send("{\"t\":\"start\",\"id\":413,\"op\":\"poll\"}\n", 2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"key_stop\"");
+    send("{\"t\":\"move\",\"id\":414,\"x\":0.01,\"y\":0}\n", 2);
+    expect("\"kind\":\"move_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"key_stop\"");
+    send("{\"t\":\"stop\",\"id\":415}\n", 2);
+    expect("\"kind\":\"stop_done\"");
+    expect("\"ok\":true");
+    assert(!Calibration_Active());
+    send("{\"t\":\"start\",\"id\":416,\"op\":\"poll\"}\n", 2);
+    expect("\"reason\":\"not_armed\"");
+
+    send("{\"t\":\"start\",\"id\":417,\"op\":\"dual\"}\n", 2);
+    poll(210);
+    send("{\"t\":\"start\",\"id\":418,\"op\":\"poll\"}\n", 2);
+    expect("\"reason\":\"not_armed\"");
+
+    /* 等待按键期间达妙掉线：轮询报 busy，恢复时仍按住的键不能补触发。 */
+    send("{\"t\":\"stop\",\"id\":430}\n", 2);
+    send("{\"t\":\"start\",\"id\":431,\"op\":\"dual\"}\n", 2);
+    expect("\"ok\":true");
+    expect("\"zone\":0,\"selected\":0");
+    poll(10);
+    dm.online = false;
+    send("{\"t\":\"start\",\"id\":432,\"op\":\"poll\"}\n", 2);
+    expect("\"ok\":false");
+    expect("\"reason\":\"busy\"");
+    buttons = 1;
+    poll(5);
+    dm.online = true;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":433,\"op\":\"poll\"}\n", 2);
+    expect("\"ok\":true");
+    expect("\"zone\":0,\"selected\":0");
+    buttons = 0;
+    poll(6);
+    buttons = 1;
+    poll(5);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":434,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":1,\"selected\":0");
+
+    /* 达妙总线故障同样拒绝待发，且必须完整松键后才能重新发车。 */
+    send("{\"t\":\"stop\",\"id\":435}\n", 2);
+    send("{\"t\":\"start\",\"id\":436,\"op\":\"dual\"}\n", 2);
+    expect("\"zone\":0,\"selected\":0");
+    poll(10);
+    dm.busFault = true;
+    send("{\"t\":\"start\",\"id\":437,\"op\":\"poll\"}\n", 2);
+    expect("\"ok\":false");
+    expect("\"reason\":\"busy\"");
+    buttons = 1;
+    poll(5);
+    dm.busFault = false;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":438,\"op\":\"poll\"}\n", 2);
+    expect("\"ok\":true");
+    expect("\"zone\":0,\"selected\":0");
+    buttons = 0;
+    poll(6);
+    buttons = 2;
+    poll(5);
+    buttons = 0;
+    poll(6);
+    send("{\"t\":\"start\",\"id\":439,\"op\":\"poll\"}\n", 2);
+    expect("\"zone\":2,\"selected\":0");
+    send("{\"t\":\"stop\",\"id\":440}\n", 2);
+    expect("\"kind\":\"stop_done\"");
+    expect("\"ok\":true");
+}
 static void CheckLimits(void)
 {
     int32_t position, pulses;
@@ -641,10 +817,18 @@ static void CheckAutoCadTransfer(void)
     expect("\"reconcile\":false");
     expect("\"count\":1");
     expect("\"last_id\":111");
+    send("{\"t\":\"start\",\"id\":118,\"op\":\"dual\"}\n",2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"deck_not_empty\"");
     send("{\"t\":\"actuate\",\"id\":111,\"mech\":5,\"code\":53,\"params\":{\"x\":0.0,\"y\":-0.19,\"z\":0.115}}\n",2);
     expect("deck_reconcile");
     send("{\"t\":\"ping\",\"id\":118}\n",1);
     expect("\"reconcile\":true");
+    send("{\"t\":\"start\",\"id\":119,\"op\":\"single\"}\n",2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"reconcile\"");
     send("{\"t\":\"stop\",\"id\":119,\"mech\":5,\"ack_last_id\":110}\n",2);
     expect("deck_ack_mismatch");
     send("{\"t\":\"stop\",\"id\":120,\"mech\":5,\"ack_last_id\":111}\n",2);
@@ -819,6 +1003,11 @@ static void CheckXLimitCalibration(void)
     xLimitMotion = true;
     buttons = 0;
     Robot_Init();
+    poll(1);
+    send("{\"t\":\"start\",\"id\":311,\"op\":\"dual\"}\n", 2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"busy\"");
     poll(2500);
     assert(ArmEncoder_HasReference(ROBOT_Z_ID));
     assert(ArmEncoder_ReferenceMatches(ROBOT_Z_ID, counts[ROBOT_Z_ID], ARM_LOOK_Z_POS));
@@ -886,6 +1075,10 @@ int main(void){
     Robot_Init();poll(12);
     buttons=0;poll(8);
     assert(!Calibration_Active()&&!jog&&!servo&&!stops);
+    send("{\"t\":\"start\",\"id\":1,\"op\":\"dual\"}\n", 2);
+    expect("\"kind\":\"start_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"not_calibrated\"");
     CheckLimits();
     send(LOOK,260);expect("arm_uncalibrated");assert(!jog&&!servo);
     unsigned stopped = stops;
@@ -908,6 +1101,18 @@ int main(void){
     expect("invalid_request");
     send(FETCH,1);expect("arm_uncalibrated");
 #ifdef TEST_GEOMETRY
+    lift.mmPerRev=160;lift.zeroMm=0;lift.minMm=4;lift.maxMm=90;
+    reach.mmPerRev=-240;reach.zeroMm=130;reach.minMm=128;reach.maxMm=190;
+    offsets[ROBOT_X_ID]=63000;offsets[ROBOT_Z_ID]=33300;
+    phase[ROBOT_X_ID]=phase[ROBOT_Z_ID]=50000;
+    for(uint8_t id=5;id<=6;++id){
+        counts[id]=(int32_t)phase[id]-offsets[id];
+        ArmEncoder_SetReference(id,offsets[id]);
+    }
+    dm.positionRad=-3.14159265f;
+    dm.state=1;
+    poll(12);
+    CheckStart();
     CheckRingRoundTrip();
     send("{\"t\":\"stop\",\"id\":96}\n",2);
     /* 模拟一份落在新物理行程内的毫米标定，驱动器零点与机械端点不同。 */
@@ -952,6 +1157,7 @@ int main(void){
     CheckLongJog();
 #ifndef TEST_GEOMETRY
     CheckLookWithoutTeaching();
+    CheckStart();
     CheckAutoCadTransfer();
     CheckYawSafeZone();
 #endif

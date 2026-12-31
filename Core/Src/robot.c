@@ -28,6 +28,14 @@ static uint32_t displayId;
 
 static struct
 {
+    StartMode mode;
+    uint8_t selected, zone, stableKey;
+    uint32_t releasedMs, stableMs;
+    bool active, emergency, released, releaseTiming, fired;
+} start;
+
+static struct
+{
     Command type;
     uint32_t id;
     uint32_t startedMs;
@@ -281,6 +289,153 @@ static bool Stop(uint32_t mech, const char *reason)
     return ok;
 }
 
+static void StartReset(void)
+{
+    memset(&start, 0, sizeof(start));
+}
+
+void Robot_StartFeedback(uint8_t *mode, uint8_t *zone, uint8_t *selected)
+{
+    if (mode) *mode = !start.active ? 0u : start.emergency ? 3u : start.mode == START_SINGLE ? 2u : 1u;
+    if (zone) *zone = start.zone;
+    if (selected) *selected = start.selected;
+}
+
+static const char *StartReady(void)
+{
+    DmFeedback dm = DM_Read();
+    if (Calibration_Active() || AutoSequenceActive() || xAutoHomePending ||
+        xAutoHomeFailed || xLimit.active || active.type != CMD_UNKNOWN ||
+        motorTest.active || Operator_Holding() || !dm.online || dm.busFault ||
+        (GPIO_ReadKeys() & (1u << 7)))
+        return "busy";
+    if (!Operator_Calibrated()) return "not_calibrated";
+    if (deck.reconcile) return "reconcile";
+    if (deck.count) return "deck_not_empty";
+    return NULL;
+}
+
+static void StartSend(const uint32_t *id, bool ok, const char *reason)
+{
+    char data[112];
+    if (ok)
+    {
+        snprintf(data, sizeof(data), "\"zone\":%u,\"selected\":%u",
+                 (unsigned)start.zone, (unsigned)start.selected);
+        Send("start_done", id, true, data);
+    }
+    else
+    {
+        snprintf(data, sizeof(data), "\"stage\":\"start\",\"reason\":\"%s\"",
+                 reason ? reason : "device_error");
+        Send("start_done", id, false, data);
+    }
+}
+
+static void HandleStart(const Request *request)
+{
+    if (start.active && start.emergency)
+    {
+        StartSend(&request->id, false, "key_stop");
+        return;
+    }
+    if (request->startMode == START_POLL)
+    {
+        if (!start.active) StartSend(&request->id, false, "not_armed");
+        else if (!start.zone)
+        {
+            const char *reason = StartReady();
+            if (reason) StartSend(&request->id, false, reason);
+            else StartSend(&request->id, true, NULL);
+        }
+        else StartSend(&request->id, true, NULL);
+        return;
+    }
+    const char *reason = StartReady();
+    if (reason)
+    {
+        StartSend(&request->id, false, reason);
+        return;
+    }
+    StartReset();
+    start.active = true;
+    start.mode = request->startMode;
+    start.selected = start.mode == START_SINGLE ? 1u : 0u;
+    StartSend(&request->id, true, NULL);
+}
+
+static void StartKeys(uint32_t now)
+{
+    uint8_t raw = GPIO_ReadKeys();
+    if (raw & (1u << 7))
+    {
+        if (!start.emergency)
+        {
+            start.emergency = true;
+            Stop(0, "key_stop");
+            Send("mcu_error", NULL, false, "\"reason\":\"key_stop\"");
+        }
+        return;
+    }
+    if (start.emergency || start.zone) return;
+    if (StartReady())
+    {
+        start.stableKey = 0;
+        start.released = false;
+        start.releaseTiming = false;
+        start.fired = true;
+        return;
+    }
+    if (!raw)
+    {
+        start.stableKey = 0;
+        start.fired = false;
+        if (!start.releaseTiming)
+        {
+            start.releaseTiming = true;
+            start.releasedMs = now;
+        }
+        else if (now - start.releasedMs >= BUTTON_DEBOUNCE_MS)
+        {
+            start.released = true;
+            start.releaseTiming = false;
+        }
+        return;
+    }
+    bool wasReleased = start.released;
+    start.releaseTiming = false;
+    if (start.fired || !wasReleased || raw == 3u || (raw & ~3u))
+    {
+        start.released = false;
+        return;
+    }
+    if (raw != start.stableKey)
+    {
+        if (start.stableKey)
+        {
+            start.released = false;
+            start.fired = true;
+            return;
+        }
+        start.stableKey = raw;
+        start.stableMs = now;
+        return;
+    }
+    if (now - start.stableMs < BUTTON_DEBOUNCE_MS) return;
+    start.released = false;
+    start.fired = true;
+    if (start.mode == START_SINGLE)
+    {
+        if (raw == 1u) start.selected = start.selected == 1u ? 2u : 1u;
+        else start.zone = start.selected;
+    }
+    else
+    {
+        if (raw == 1u) start.zone = 1u;
+        else if (raw == 2u) start.zone = 2u;
+    }
+}
+
 static bool HostControlsMotion(void)
 {
     return active.type != CMD_UNKNOWN || Operator_Holding() || motorTest.active ||
@@ -289,6 +444,11 @@ static bool HostControlsMotion(void)
 
 static void LinkFault(const char *reason)
 {
+    if (start.active)
+    {
+        Stop(0, reason);
+        StartReset();
+    }
     bool moving = HostControlsMotion();
     if (!hostOnline && !moving) return;
     if (moving) Stop(0, reason);
@@ -707,6 +867,20 @@ static void Dispatch(const Request *request)
 {
     lastHostMs = HAL_GetTick();
     hostOnline = true;
+    if (start.active && start.emergency && request->type != CMD_STOP &&
+        request->type != CMD_PING)
+    {
+        Fail(request->type, request->id, "start", "key_stop");
+        return;
+    }
+    if (start.active && !start.zone &&
+        (request->type == CMD_MOVE || request->type == CMD_TURN ||
+         request->type == CMD_ACTUATE || request->type == CMD_MOTOR ||
+         request->type == CMD_CALX))
+    {
+        Fail(request->type, request->id, "start", "start_armed");
+        return;
+    }
     const char *kind = Protocol_Event(request->type);
     switch (request->type)
     {
@@ -760,8 +934,12 @@ static void Dispatch(const Request *request)
             {
                 Send(kind, &request->id, ok, ok ? "" : "\"reason\":\"stop_failed\"");
             }
+            if (!request->mech) StartReset();
             return;
         }
+        case CMD_START:
+            HandleStart(request);
+            return;
         case CMD_DISPLAY:
             if (displayPending)
             {
@@ -1174,6 +1352,7 @@ static void PollAction(bool monitorBusy)
 
 void Robot_Init(void)
 {
+    StartReset();
     Calibration_Init();
     xLimit.active = false;
     xLimit.autoHome = false;
@@ -1209,6 +1388,7 @@ void Robot_Poll(void)
     }
 
     DM_Poll();
+    if (start.active && (GPIO_ReadKeys() & (1u << 7))) StartKeys(HAL_GetTick());
     HWT101_SetMotion(active.type != CMD_UNKNOWN || Calibration_View()->moving ||
                      xLimit.active || zAutoStage == AUTO_Z_RAISE, HAL_GetTick());
     /* 限制单轮工作量，连续输入时也能运行本地动作状态机。 */
@@ -1248,7 +1428,14 @@ void Robot_Poll(void)
     }
     /* 心跳沉默只改变首页在线状态。动作自身的期限由 PollAction 检查。 */
     if (hostOnline && HAL_GetTick() - lastHostMs >= ROBOT_HOST_ONLINE_MS)
+    {
         hostOnline = false;
+        if (start.active)
+        {
+            Stop(0, "host_offline");
+            StartReset();
+        }
+    }
     if (HostControlsMotion() && (GPIO_ReadKeys() & (1u << 7)))
     {
         Stop(0, "key_stop");
@@ -1261,10 +1448,12 @@ void Robot_Poll(void)
     if (!xLimit.active)
         monitorBusy = ZDT_MonitorPoll((!HostControlsMotion() || Operator_WaitingForLook()) &&
                                       !Calibration_Active(), idle);
-    Calibration_Poll(!HostControlsMotion(), monitorBusy);
+    Calibration_Poll(!HostControlsMotion() && !start.active, monitorBusy);
+    if (start.active) StartKeys(HAL_GetTick());
     if (!Calibration_Active()) PollAction(monitorBusy);
     Servo_Poll();
-    StatusDisplay_Poll(hostOnline, active.type, active.id, deck.count);
+    Command status = start.active && !start.zone ? CMD_START : active.type;
+    StatusDisplay_Poll(hostOnline, status, active.id, deck.count);
     HAL_StatusTypeDef lcd = Display_Poll();
     if (displayPending && lcd != HAL_BUSY)
     {

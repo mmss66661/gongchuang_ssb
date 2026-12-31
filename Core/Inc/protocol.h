@@ -8,8 +8,14 @@
 
 typedef enum
 {
-    CMD_UNKNOWN, CMD_PING, CMD_STOP, CMD_MOVE, CMD_TURN, CMD_ACTUATE, CMD_DISPLAY, CMD_MOTOR, CMD_CALX
+    CMD_UNKNOWN, CMD_PING, CMD_STOP, CMD_MOVE, CMD_TURN, CMD_ACTUATE, CMD_DISPLAY, CMD_MOTOR, CMD_CALX,
+    CMD_START
 } Command;
+
+typedef enum
+{
+    START_DUAL, START_SINGLE, START_POLL
+} StartMode;
 
 typedef enum
 {
@@ -32,6 +38,7 @@ typedef struct
     const char *op;            /* calx 子命令：home_in / home_out / set_in / set_out / status */
     float mm;                  /* calx set_in / set_out 的夹持点回转半径（毫米） */
     bool hasMm;
+    StartMode startMode;       /* start 的子命令：dual / single / poll */
 } Request;
 
 /* 原地解析一个以 NUL 结尾的 JSON 行。失败时仍可用 hasId 回送请求级错误。 */

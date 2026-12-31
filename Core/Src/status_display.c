@@ -1,4 +1,5 @@
 #include "display_layout.h"
+#include "robot.h"
 #include "robot_devices.h"
 #include "arm_calibration.h"
 #include "arm_encoder.h"
@@ -335,7 +336,11 @@ static void CalibrationScreen(const CalView *cal)
 void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t loaded,
                      const DisplayContent *content)
 {
-    static const char *const actions[] = {"待机", "心跳", "急停", "移动", "转向", "取放", "显示"};
+    static const char *const actions[CMD_START + 1] = {
+        [CMD_UNKNOWN] = "待机", [CMD_PING] = "心跳", [CMD_STOP] = "急停",
+        [CMD_MOVE] = "移动", [CMD_TURN] = "转向", [CMD_ACTUATE] = "取放",
+        [CMD_DISPLAY] = "显示", [CMD_START] = "WAIT"
+    };
     for (unsigned i = 0; i < 10; ++i) screen[i].used = 0;
     calibrationFrame = Calibration_Active();
     if (Calibration_Active())
@@ -362,7 +367,24 @@ void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t load
 
     EncoderRow(7);
     char value[24];
-    if (command == CMD_UNKNOWN)
+    if (command == CMD_START)
+    {
+        uint8_t mode, zone, selected;
+        Robot_StartFeedback(&mode, &zone, &selected);
+        if (mode == 3)
+        {
+            Text(8, 5, "KEY_STOP", RED);
+            Text(9, 5, "GLOBAL STOP RESET", AMBER);
+        }
+        else
+        {
+            snprintf(value, sizeof(value), "%s ZONE %s",
+                     mode == 2 ? "SINGLE" : "DUAL", zone ? (zone == 1 ? "1" : "2") : "--");
+            Text(8, 5, value, CYAN);
+            Text(9, 5, mode == 2 ? "K1=SEL K2=GO K8=STOP" : "K1=1 K2=2 K8=STOP", GREEN);
+        }
+    }
+    else if (command == CMD_UNKNOWN)
     {
         if (imu.yawValid && imu.biasReady)
         {
@@ -388,13 +410,16 @@ void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t load
     snprintf(value, sizeof(value), "%u/3", (unsigned)loaded);
     Text(8, 207, value, WHITE);
 
-    Text(9, 5, "抓取", LABEL);
-    snprintf(value, sizeof(value), "%02u", (unsigned)content->picked);
-    Text(9, 42, value, WHITE);
-    Text(9, 67, "K8标定", CYAN);
-    Text(9, 125, "放置", LABEL);
-    snprintf(value, sizeof(value), "%02u", (unsigned)content->placed);
-    Text(9, 183, value, WHITE);
+    if (command != CMD_START)
+    {
+        Text(9, 5, "抓取", LABEL);
+        snprintf(value, sizeof(value), "%02u", (unsigned)content->picked);
+        Text(9, 42, value, WHITE);
+        Text(9, 67, "K8标定", CYAN);
+        Text(9, 125, "放置", LABEL);
+        snprintf(value, sizeof(value), "%02u", (unsigned)content->placed);
+        Text(9, 183, value, WHITE);
+    }
 }
 
 void Status_RenderLine(unsigned y, uint16_t row[STATUS_SIZE])

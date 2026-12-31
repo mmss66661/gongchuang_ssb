@@ -18,6 +18,10 @@
 #define PLANE_YAW_TOL_DEG   0.45f
 #define PLANE_YAW_SPEED_DPS 8.0f
 #define ARM_FINAL_SAMPLE_MS 30u
+/* 从当前姿态直接抓取近处物料的判定范围：旧 look 位到转盘近侧物料只有几毫米/几度偏差。 */
+#define LOCAL_SOURCE_RADIUS_MM 20.0f
+#define LOCAL_SOURCE_HEIGHT_MM 20.0f
+#define LOCAL_SOURCE_YAW_DEG   10.0f
 
 typedef struct
 {
@@ -47,6 +51,7 @@ static struct
     unsigned settled, verified;
     bool active, yawEnabled, targetSent, servoWaiting;
     bool localLook;
+    bool localSource;
     float yawTarget, planeStartYaw;
     uint32_t lastCommandMs, enableMs, lastSequence;
     unsigned stableFrames, step;
@@ -378,6 +383,7 @@ static void StartMotion(void)
     arm.plane = false;
     arm.holding = false;
     arm.localLook = false;
+    arm.localSource = false;
     arm.verified = arm.settled = arm.stableFrames = 0;
     arm.active = true;
     arm.servoWaiting = false;
@@ -664,6 +670,7 @@ HAL_StatusTypeDef Operator_AutoLookZ(bool start, const char **reason)
         arm.active = arm.holding = arm.plane = arm.openOnly = false;
         arm.yawEnabled = arm.targetSent = arm.servoWaiting = false;
         arm.localLook = false;
+        arm.localSource = false;
         arm.zPositionValid = false;
         arm.commandBias = 0.0f;
         arm.corrections = 0;
@@ -1024,20 +1031,59 @@ static HAL_StatusTypeDef MovePlane(OperatorCode code, const char **reason)
     return HAL_OK;
 }
 
-static HAL_StatusTypeDef PrepareServos(const Transfer *job, const char **reason)
+/* 舵机与机械臂动作并行：取放开始时先把料盘转到目标槽、夹爪张开/半开，
+ * 不在这里等待到位；机械臂同时抬升、收臂、回转。夹爪在伸向取料点前、
+ * 料盘在伸向放料槽前再确认到位，避免边转料盘边把机械臂伸进去。 */
+static HAL_StatusTypeDef StartServos(const Transfer *job, const char **reason)
 {
-    if (!arm.servoWaiting)
+    ServoPoint tray = (ServoPoint)(TRAY_FIRST + job->slot);
+    ServoPoint grip = job->loading ? GRIP_OPEN : GRIP_PARTIAL;
+    if (Servo_Move(SERVO_TRAY, CalibrationStore_GetAngle(tray)) != HAL_OK)
+        return Fail(reason, "tray_pwm");
+    if (Servo_Move(SERVO_GRIP, CalibrationStore_GetAngle(grip)) != HAL_OK)
+        return Fail(reason, "gripper_pwm");
+    return HAL_OK;
+}
+
+static bool CanLocalSource(const ArmPose *pose)
+{
+    CameraPose current;
+    if (ReadPlanePose(&current) != NULL) return false;
+    float radius, height;
+    if (!ArmEncoder_Coordinate(&reach, current.x, &radius) ||
+        !ArmEncoder_Coordinate(&lift, current.z, &height)) return false;
+    float yawDeg = (current.yawDeg - ARM_YAW_ZERO_DEG) / ARM_YAW_RATIO;
+    float dyaw = fabsf(remainderf(yawDeg - pose->yawDeg, 360.0f));
+    return fabsf(radius - pose->radiusMm) <= LOCAL_SOURCE_RADIUS_MM &&
+           fabsf(height - pose->heightMm) <= LOCAL_SOURCE_HEIGHT_MM &&
+           dyaw <= LOCAL_SOURCE_YAW_DEG;
+}
+
+/* 旧 look 位到转盘近侧目标只差几毫米/几度：直接到抓取高度、转到目标角、伸到目标半径，
+ * 不再先抬到避障高度再收臂到停车半径。仅用于装车取料且偏差在安全范围内。 */
+static HAL_StatusTypeDef AlignSourceLocal(const Transfer *job, const ArmPose *pose,
+                                          const char **reason)
+{
+    HAL_StatusTypeDef status;
+    switch (arm.step)
     {
-        ServoPoint tray = (ServoPoint)(TRAY_FIRST + job->slot);
-        ServoPoint grip = job->loading ? GRIP_OPEN : GRIP_PARTIAL;
-        if (Servo_Move(SERVO_TRAY, CalibrationStore_GetAngle(tray)) != HAL_OK)
-            return Fail(reason, "tray_pwm");
-        if (Servo_Move(SERVO_GRIP, CalibrationStore_GetAngle(grip)) != HAL_OK)
-            return Fail(reason, "gripper_pwm");
-        arm.servoWaiting = true;
+        case 0:
+            status = StartServos(job, reason);
+            if (status != HAL_OK) return status;
+            status = AxisMove(&lift, pose->heightMm, reason);
+            break;
+        case 1:
+            status = TurnTo(pose->motorRad, reason);
+            break;
+        case 2:
+            if (Servo_Busy(SERVO_GRIP)) return HAL_BUSY;
+            status = AxisMove(&reach, pose->radiusMm, reason);
+            break;
+        default: return Fail(reason, "align_state");
     }
-    if (Servo_Busy(SERVO_TRAY) || Servo_Busy(SERVO_GRIP)) return HAL_BUSY;
-    arm.servoWaiting = false;
+    if (status != HAL_OK) return status;
+    if (++arm.step < 3u) return HAL_BUSY;
+    arm.step = 0;
     return HAL_OK;
 }
 
@@ -1045,14 +1091,33 @@ static HAL_StatusTypeDef Align(const Transfer *job, bool source, const char **re
 {
     const ArmPose *pose = source ? &arm.source : &arm.dest;
     HAL_StatusTypeDef status;
+    if (source && job->loading)
+    {
+        if (arm.step == 0 && !arm.localSource && CanLocalSource(pose))
+            arm.localSource = true;
+        if (arm.localSource) return AlignSourceLocal(job, pose, reason);
+    }
     switch (arm.step)
     {
-        case 0: status = AxisMove(&lift, ARM_CLEAR_Z_MM, reason); break;
+        case 0:
+            /* 装车先选空槽，卸车先选队头；舵机与抬升/收臂/回转/伸出并行。 */
+            if (source)
+            {
+                status = StartServos(job, reason);
+                if (status != HAL_OK) return status;
+            }
+            status = AxisMove(&lift, ARM_CLEAR_Z_MM, reason);
+            break;
         case 1: status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason); break;
-        /* 装车先选空槽，卸车先选队头。仅在抬升并收臂后转一次，不带料换槽。 */
-        case 2: status = source ? PrepareServos(job, reason) : HAL_OK; break;
+        case 2: status = HAL_OK; break;  /* 舵机已在步骤 0 启动，不阻塞机械臂 */
         case 3: status = TurnTo(pose->motorRad, reason); break;
-        case 4: status = AxisMove(&reach, pose->radiusMm, reason); break;
+        case 4:
+            /* 抓取前确认夹爪已张开/半开到位。 */
+            if (source && Servo_Busy(SERVO_GRIP)) return HAL_BUSY;
+            /* 装车时目标在料盘，卸车时源在料盘：伸入料盘前等料盘转到位。 */
+            if ((source != job->loading) && Servo_Busy(SERVO_TRAY)) return HAL_BUSY;
+            status = AxisMove(&reach, pose->radiusMm, reason);
+            break;
         default: return Fail(reason, "align_state");
     }
     if (status != HAL_OK) return status;
@@ -1071,7 +1136,14 @@ HAL_StatusTypeDef Operator_Step(const Transfer *job, OperatorStage stage, const 
     switch (stage)
     {
         case ALIGN_SOURCE: return Align(job, true, reason);
-        case LOWER_SOURCE: return AxisMove(&lift, arm.source.heightMm, reason);
+        case LOWER_SOURCE:
+            /* 快速路径已在 AlignSourceLocal 里直接到抓取高度，无需再抬/降一次。 */
+            if (arm.localSource)
+            {
+                arm.localSource = false;
+                return HAL_OK;
+            }
+            return AxisMove(&lift, arm.source.heightMm, reason);
         case GRIP: return MoveServo(GRIP_CLOSE, reason);
         case LIFT_SOURCE: return AxisMove(&lift, ARM_CLEAR_Z_MM, reason);
         case ALIGN_DEST: return Align(job, false, reason);
@@ -1117,6 +1189,7 @@ HAL_StatusTypeDef Operator_Stop(void)
     arm.holding = false;
     arm.plane = false;
     arm.localLook = false;
+    arm.localSource = false;
     arm.yawEnabled = false;
     arm.targetSent = false;
     arm.servoWaiting = false;

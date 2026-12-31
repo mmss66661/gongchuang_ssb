@@ -1426,7 +1426,7 @@ void Robot_Poll(void)
             if (!BeginXAutoHome()) xAutoHomeFailed = true;
         }
     }
-    /* 心跳沉默只改变首页在线状态。动作自身的期限由 PollAction 检查。 */
+    /* 按键任务断联时停止并清除会话，独立调试指令仍由 PollAction 检查期限。 */
     if (hostOnline && HAL_GetTick() - lastHostMs >= ROBOT_HOST_ONLINE_MS)
     {
         hostOnline = false;
@@ -1452,7 +1452,7 @@ void Robot_Poll(void)
     if (start.active) StartKeys(HAL_GetTick());
     if (!Calibration_Active()) PollAction(monitorBusy);
     Servo_Poll();
-    Command status = start.active && !start.zone ? CMD_START : active.type;
+    Command status = start.active && (!start.zone || start.emergency) ? CMD_START : active.type;
     StatusDisplay_Poll(hostOnline, status, active.id, deck.count);
     HAL_StatusTypeDef lcd = Display_Poll();
     if (displayPending && lcd != HAL_BUSY)

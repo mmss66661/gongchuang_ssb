@@ -294,6 +294,9 @@ static void CheckStart(void)
     poll(6);
     send("{\"t\":\"start\",\"id\":408,\"op\":\"poll\"}\n", 2);
     expect("\"zone\":0,\"selected\":2");
+    uint8_t displayMode, displaySelected;
+    Robot_StartFeedback(&displayMode, NULL, &displaySelected);
+    assert(displayMode == 2 && displaySelected == 2);
     buttons = 3;
     poll(8);
     buttons = 0;

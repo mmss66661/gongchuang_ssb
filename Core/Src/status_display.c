@@ -367,19 +367,19 @@ void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t load
 
     EncoderRow(7);
     char value[24];
+    uint8_t mode, selected;
+    Robot_StartFeedback(&mode, NULL, &selected);
     if (command == CMD_START)
     {
-        uint8_t mode, zone, selected;
-        Robot_StartFeedback(&mode, &zone, &selected);
         if (mode == 3)
         {
-            Text(8, 5, "KEY_STOP", RED);
+            Text(8, 5, "KEY STOP", RED);
             Text(9, 5, "GLOBAL STOP RESET", AMBER);
         }
         else
         {
-            snprintf(value, sizeof(value), "%s ZONE %s",
-                     mode == 2 ? "SINGLE" : "DUAL", zone ? (zone == 1 ? "1" : "2") : "--");
+            if (mode == 2) snprintf(value, sizeof(value), "SINGLE ZONE %u", (unsigned)selected);
+            else snprintf(value, sizeof(value), "DUAL ZONE --");
             Text(8, 5, value, CYAN);
             Text(9, 5, mode == 2 ? "K1=SEL K2=GO K8=STOP" : "K1=1 K2=2 K8=STOP", GREEN);
         }
@@ -415,7 +415,7 @@ void Status_Snapshot(bool hostOnline, Command command, uint32_t id, uint8_t load
         Text(9, 5, "抓取", LABEL);
         snprintf(value, sizeof(value), "%02u", (unsigned)content->picked);
         Text(9, 42, value, WHITE);
-        Text(9, 67, "K8标定", CYAN);
+        Text(9, 67, mode ? "K8 STOP" : "K8标定", mode ? RED : CYAN);
         Text(9, 125, "放置", LABEL);
         snprintf(value, sizeof(value), "%02u", (unsigned)content->placed);
         Text(9, 183, value, WHITE);

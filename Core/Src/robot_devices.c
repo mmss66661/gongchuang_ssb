@@ -52,6 +52,8 @@ static struct
     bool active, yawEnabled, targetSent, servoWaiting;
     bool localLook;
     bool localSource;
+    bool axisCommanded;
+    bool servosStarted;
     float yawTarget, planeStartYaw;
     uint32_t lastCommandMs, enableMs, lastSequence;
     unsigned stableFrames, step;
@@ -384,6 +386,8 @@ static void StartMotion(void)
     arm.holding = false;
     arm.localLook = false;
     arm.localSource = false;
+    arm.axisCommanded = false;
+    arm.servosStarted = false;
     arm.verified = arm.settled = arm.stableFrames = 0;
     arm.active = true;
     arm.servoWaiting = false;
@@ -644,6 +648,7 @@ static HAL_StatusTypeDef AxisMove(const ArmAxis *axis, float target, const char 
             if (status == HAL_OK)
             {
                 arm.phase = WAIT_AXIS;
+                arm.axisCommanded = true;
                 arm.verified = 0;
                 arm.refRetry = false;
                 arm.waitMs = HAL_GetTick();
@@ -671,6 +676,8 @@ HAL_StatusTypeDef Operator_AutoLookZ(bool start, const char **reason)
         arm.yawEnabled = arm.targetSent = arm.servoWaiting = false;
         arm.localLook = false;
         arm.localSource = false;
+        arm.axisCommanded = false;
+        arm.servosStarted = false;
         arm.zPositionValid = false;
         arm.commandBias = 0.0f;
         arm.corrections = 0;
@@ -752,6 +759,7 @@ static HAL_StatusTypeDef TurnTo(float target, const char **reason)
     {
         if (!DM_Position(target, YawSpeed()))
             return Fail(reason, "yaw_send");
+        arm.axisCommanded = true;
         arm.targetSent = true;
         arm.yawTarget = target;
         arm.lastCommandMs = HAL_GetTick();
@@ -1033,7 +1041,9 @@ static HAL_StatusTypeDef MovePlane(OperatorCode code, const char **reason)
 
 /* 舵机与机械臂动作并行：取放开始时先把料盘转到目标槽、夹爪张开/半开，
  * 不在这里等待到位；机械臂同时抬升、收臂、回转。夹爪在伸向取料点前、
- * 料盘在伸向放料槽前再确认到位，避免边转料盘边把机械臂伸进去。 */
+ * 料盘在伸向放料槽前再确认到位，避免边转料盘边把机械臂伸进去。
+ * 调用时机由 StartServosAfterArm 控制：先让机械臂发出动作命令，
+ * 再启动料盘/夹爪，避免舵机抢在机械臂前面先动。 */
 static HAL_StatusTypeDef StartServos(const Transfer *job, const char **reason)
 {
     ServoPoint tray = (ServoPoint)(TRAY_FIRST + job->slot);
@@ -1042,6 +1052,17 @@ static HAL_StatusTypeDef StartServos(const Transfer *job, const char **reason)
         return Fail(reason, "tray_pwm");
     if (Servo_Move(SERVO_GRIP, CalibrationStore_GetAngle(grip)) != HAL_OK)
         return Fail(reason, "gripper_pwm");
+    return HAL_OK;
+}
+
+/* 机械臂轴命令已发出后再启动舵机，让机械臂先动、料盘随后同步转动。 */
+static HAL_StatusTypeDef StartServosAfterArm(const Transfer *job, bool source,
+                                             const char **reason)
+{
+    if (!source || arm.servosStarted || !arm.axisCommanded) return HAL_OK;
+    HAL_StatusTypeDef status = StartServos(job, reason);
+    if (status != HAL_OK) return status;
+    arm.servosStarted = true;
     return HAL_OK;
 }
 
@@ -1068,19 +1089,29 @@ static HAL_StatusTypeDef AlignSourceLocal(const Transfer *job, const ArmPose *po
     switch (arm.step)
     {
         case 0:
-            status = StartServos(job, reason);
-            if (status != HAL_OK) return status;
+            /* 先启动机械臂；轴命令发出后由下方统一启动舵机。 */
             status = AxisMove(&lift, pose->heightMm, reason);
             break;
         case 1:
             status = TurnTo(pose->motorRad, reason);
             break;
         case 2:
+            status = StartServosAfterArm(job, true, reason);
+            if (status != HAL_OK) return status;
+            if (!arm.servosStarted)
+            {
+                /* 前序轴都已在目标位、没有发出新的轴命令：直接启动舵机。 */
+                status = StartServos(job, reason);
+                if (status != HAL_OK) return status;
+                arm.servosStarted = true;
+            }
             if (Servo_Busy(SERVO_GRIP)) return HAL_BUSY;
             status = AxisMove(&reach, pose->radiusMm, reason);
             break;
         default: return Fail(reason, "align_state");
     }
+    HAL_StatusTypeDef servo = StartServosAfterArm(job, true, reason);
+    if (servo != HAL_OK) return servo;
     if (status != HAL_OK) return status;
     if (++arm.step < 3u) return HAL_BUSY;
     arm.step = 0;
@@ -1100,18 +1131,23 @@ static HAL_StatusTypeDef Align(const Transfer *job, bool source, const char **re
     switch (arm.step)
     {
         case 0:
-            /* 装车先选空槽，卸车先选队头；舵机与抬升/收臂/回转/伸出并行。 */
-            if (source)
-            {
-                status = StartServos(job, reason);
-                if (status != HAL_OK) return status;
-            }
+            /* 装车先选空槽，卸车先选队头；先让机械臂抬起，轴命令发出后
+             * 再同步启动料盘和夹爪舵机。 */
             status = AxisMove(&lift, ARM_CLEAR_Z_MM, reason);
             break;
         case 1: status = AxisMove(&reach, ARM_PARK_RADIUS_MM, reason); break;
-        case 2: status = HAL_OK; break;  /* 舵机已在步骤 0 启动，不阻塞机械臂 */
+        case 2: status = HAL_OK; break;  /* 舵机已启动，不阻塞机械臂 */
         case 3: status = TurnTo(pose->motorRad, reason); break;
         case 4:
+            status = StartServosAfterArm(job, source, reason);
+            if (status != HAL_OK) return status;
+            if (source && !arm.servosStarted)
+            {
+                /* 前序轴都已在目标位、没有发出新的轴命令：直接启动舵机。 */
+                status = StartServos(job, reason);
+                if (status != HAL_OK) return status;
+                arm.servosStarted = true;
+            }
             /* 抓取前确认夹爪已张开/半开到位。 */
             if (source && Servo_Busy(SERVO_GRIP)) return HAL_BUSY;
             /* 装车时目标在料盘，卸车时源在料盘：伸入料盘前等料盘转到位。 */
@@ -1120,6 +1156,8 @@ static HAL_StatusTypeDef Align(const Transfer *job, bool source, const char **re
             break;
         default: return Fail(reason, "align_state");
     }
+    HAL_StatusTypeDef servo = StartServosAfterArm(job, source, reason);
+    if (servo != HAL_OK) return servo;
     if (status != HAL_OK) return status;
     if (++arm.step < 5u) return HAL_BUSY;
     arm.step = 0;
@@ -1190,6 +1228,8 @@ HAL_StatusTypeDef Operator_Stop(void)
     arm.plane = false;
     arm.localLook = false;
     arm.localSource = false;
+    arm.axisCommanded = false;
+    arm.servosStarted = false;
     arm.yawEnabled = false;
     arm.targetSent = false;
     arm.servoWaiting = false;

@@ -85,16 +85,17 @@ ST-Link 常用操作：
 
 ## 鲁班猫4 上位机
 
-- 工程路径：`/home/cat/robocup2027_noros`；本地副本 `E:\robocup2027_noros`；GitHub 远端 `baimixiaofan/robocup2027_noros` 的 `main`（2027-01-02 部署提交 `06ec24c`）。
+- 工程路径：`/home/cat/robocup2027_noros`；本地副本 `E:\robocup2027_noros`；GitHub 远端 `baimixiaofan/robocup2027_noros` 的 `main`（2027-01-02 当前提交 `1ea7e15`，三环 YOLO 改用 RKNN NPU）。
 - Python：`/home/cat/robocup2027_noros/.venv/bin/python`（系统 Python 3.10.12 建的 venv，含 pyyaml / pyserial / numpy 2.2.6 / opencv-python-headless 4.10.0.84）；`./run.sh` 会自动使用 `.venv`。
-- 编译环境：系统 `g++ 11.4`、`libopencv-dev` / `libopencv-contrib-dev` 4.5.4（含 WeChatQRCode）；ONNX Runtime 1.16.3 aarch64 的 `libonnxruntime.so*` 放在 `vision/third_party/onnxruntime/lib`（来自 NuGet 包，被 gitignore，不入库）。
-- 三环模型走 ONNX Runtime：`config/robot.yaml` 的 `ring_yolo_model` 指向 `vision/models/yolov8n_merged.onnx`（RK3588S2 没有 TensorRT/CUDA），单图 YOLO 推理约 160 ms/帧。
+- 编译环境：系统 `g++ 11.4`、`libopencv-dev` / `libopencv-contrib-dev` 4.5.4（含 WeChatQRCode）；ONNX Runtime 1.16.3 aarch64 的 `libonnxruntime.so*` 在 `vision/third_party/onnxruntime/lib`（NuGet 包，gitignore）；RKNN 运行时 `librknnrt.so` 2.3.2（aarch64，来自 rknn-toolkit2 v2.3.2 的 `rknpu2/runtime/Linux/librknn_api`）在 `vision/third_party/rknpu2/lib`（gitignore，可用 `bash vision/scripts/fetch_rknpu2.sh` 补），头文件 `vision/third_party/rknpu2/include/rknn_api.h` 入库；板内核 NPU 驱动为 `rknpu 0.9.8`（DRM，`/dev/dri/card2`）。
+- 三环模型走 **RKNN NPU**：`config/robot.yaml` 的 `ring_yolo_model` 指向 `vision/models/yolov8n_merged.rknn`（FP16、mean=0/std=255，由 `vision/scripts/convert_rknn.py` 用 rknn-toolkit2 2.3.2 从 `.onnx` 转换，不入库；WSL 里转换环境在 `/home/baimixiaofan/rknn_site`，脚本 `/home/baimixiaofan/rknn_convert/convert.py`）。实测同一帧 RKNN 与 ONNX 圆心完全一致、置信度差 <0.02；实时 640×360 时 `ms_yolo` 约 44 ms/帧（15 fps），CPU 约 1 核；ONNX 4 线程对照约 116 ms/帧、3.3 核。`detector` 命令行不传 `--yolo-model` 时默认仍是 `.onnx`，`run.py` 会按 config 传 `.rknn`；`test/run_ring_test.sh` 未显式指定模型时自动优先 `.rknn`。
+- 注意：2027-01-02 调试时 ONNX 4 线程满负荷（流式或纯单图循环）曾让板子多次无日志突然重启（温度仅 37°C、watchdog 未启用，疑似供电带载不足）；切 RKNN NPU 后 CPU 负载明显下降，10 秒实时流 + 30 秒 X11 GUI 稳定。异常重启会把刚写入的文件截成 0 字节（曾出现 `vision/src/ring_yolo.cpp`、`test/build/test_ring_detect` 变 0 字节，用板上 `git checkout -- .` 恢复），若再发生先检查 5V/4A 独立供电。
 - C++ 产物：`vision/build/detector`、`qr/build/scanner`、`locator/build/locator`，由 `bash vision/build.sh`、`bash qr/build.sh`、`bash locator/build_locator.sh` 生成。
 - 默认串口配置 `/dev/ttyUSB0`，默认标定 `locator/out/locator_calib.yaml`；`cat` 已加入 `dialout`、`video` 组（重新 SSH 登录后生效）。
-- 相机：`/dev/video0` 物块识别、`/dev/video1` 扫码（`config/robot.yaml` 默认 vision 0 / qr 1）；用 `v4l2-ctl --list-devices` 查看实际枚举。
-- 2027-01-02 部署时板子还未接相机和 USB 串口（无 `/dev/video*`、`/dev/ttyUSB*`），已完成离线验证：`locator --self-test`、`locator/test_locator.py`、`test/qr/test_scan.py`（189 项）、`test/qr/test_client.py`（26 项）、`detector --image` 加载 YOLO ONNX Runtime、Python 全模块导入/编译均通过；接上硬件后再做相机/串口联调。
+- 相机：2027-01-02 已接 `Integrated_Webcam_HD`（`/dev/video0` 采集，`/dev/video1` 是同一相机的 metadata 节点），`/dev/ttyUSB0` 为 CH340 串口。配置默认 vision 0 / qr 1，但第二路扫码相机尚未接入，`qr.source: "1"` 目前不可用；用 `v4l2-ctl --list-devices` 查看实际枚举。
+- 已完成离线验证：`locator --self-test`、`locator/test_locator.py`、`test/qr/test_scan.py`（189 项）、`test/qr/test_client.py`（26 项）、Python 全模块导入/编译；RKNN 单图与 ONNX 对照、10 秒实时流、30 秒 X11 GUI 三环测试均通过。
 - 板上是干净的 git 工作区；修改前先 `cd /home/cat/robocup2027_noros && git status`，不要覆盖用户本地改动。
-- 本机访问 GitHub：`~/.gitconfig` 里 `http.proxy=http://127.0.0.1:7890` 当前未运行，且 `github.com` 默认解析地址不通；可用 `git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.112.3 -c http.proxy= -c https.proxy= <cmd>` 直连。Windows 检出的脚本是 CRLF，同步到板子后用板上 `git reset --hard` 恢复 LF（或用 `git archive`）。
+- 本机访问 GitHub：`~/.gitconfig` 里 `http.proxy=http://127.0.0.1:7890` 未运行时需直连。VPN 开启时用 `git -c http.sslBackend=schannel -c http.proxy= -c https.proxy= <cmd>` 即可；直连不通时可加 `-c http.curloptResolve=github.com:443:140.82.114.3`。Windows 检出的脚本是 CRLF，同步到板子后用板上 `git reset --hard` 恢复 LF（或用 `git archive`）。
 
 常用测试脚本（在 `/home/cat/robocup2027_noros` 下运行）：
 

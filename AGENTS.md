@@ -10,11 +10,11 @@
 
 ## 本机连接
 
-本机（Windows，Git Bash）同时连接 ST-Link、Jetson 和鲁班猫4，可以在同一环境里调上下位机：
+本机（Windows，Git Bash）连接 ST-Link 和鲁班猫4，可以在同一环境里调上下位机：
 
 - **ST-Link**：`D:\ST\STM32CubeCLT_1.19.0\STM32CubeProgrammer\bin\STM32_Programmer_CLI`
-- **Jetson**：`ssh jetson`（用户 `baimi`），上位机工程在 `/home/baimi/robocup2027_noros`
-- **串口**：Jetson 的 `/dev/ttyUSB0` 接 STM32 USART2，115200 8N1；上位机通过它和本仓库固件收发 JSON 行协议
+- **鲁班猫4**：`ssh cat@192.168.137.70`（用户 `cat`），上位机工程在 `/home/cat/robocup2027_noros`
+- **串口**：鲁班猫4 的 `/dev/ttyUSB0` 接 STM32 USART2（CH340），115200 8N1；上位机通过它和本仓库固件收发 JSON 行协议
 - **固件**：F103 输出 `HEX/F103ZET6.hex`，F407 输出 `HEX/F407ZGT6.hex`
 
 ST-Link 常用操作：
@@ -65,17 +65,17 @@ ST-Link 常用操作：
 
 本仓库自带的串口工具：
 
-- 本机副本 `build/robocmd.py`，Jetson 副本 `/tmp/robocmd.py`（两边内容一致）。
+- 本机副本 `build/robocmd.py`，鲁班猫4 副本 `/home/cat/robocmd.py`（两边内容一致）。板上系统 python3 没有 pyserial，用上位机 `.venv` 的 python 运行。
 - 常用：
   ```sh
-  ssh jetson "python3 /tmp/robocmd.py ping"
-  ssh jetson "python3 /tmp/robocmd.py calx status"
-  ssh jetson "python3 /tmp/robocmd.py calx pose"
-  ssh jetson "python3 /tmp/robocmd.py calx disable"
-  ssh jetson "python3 /tmp/robocmd.py calx home_in"
-  ssh jetson "python3 /tmp/robocmd.py move 0.064778 0.137185 0.13577 40"
-  ssh jetson "python3 /tmp/robocmd.py move 0 0 0.25 40"
-  ssh jetson "python3 /tmp/robocmd.py raw '{\"t\":\"actuate\",\"mech\":5,\"code\":51,\"params\":{\"x\":0.19,\"y\":0.01,\"z\":0.115}}' 60"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py ping"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py calx status"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py calx pose"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py calx disable"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py calx home_in"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py move 0.064778 0.137185 0.13577 40"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py move 0 0 0.25 40"
+  ssh cat@192.168.137.70 "/home/cat/robocup2027_noros/.venv/bin/python /home/cat/robocmd.py raw '{\"t\":\"actuate\",\"mech\":5,\"code\":51,\"params\":{\"x\":0.19,\"y\":0.01,\"z\":0.115}}' 60"
   ```
 - `calx disable`：X/Z/达妙失能，供手动示教。
 - `calx pose`：读取当前示教姿态，返回 `r/h/bz/x/y/fb/bd/xc/zc/xp/zp/xf/zf`；失能清基准后仍会按最近有效标定或 CAD 基准换算。
@@ -83,17 +83,20 @@ ST-Link 常用操作：
 - `calx status`：查看 X 限位标定、`aligned`、`auto_home` 等。
 - `robocmd.py` 的 `move` 是 55 号 `operator.move`，参数单位米；`stop 5` 分支没有带 id，等待回包会超时但命令已发出。
 
-## Jetson 上位机
+## 鲁班猫4 上位机
 
-- 工程路径：`/home/baimi/robocup2027_noros`
-- Python：优先 `.venv/bin/python`（Python 3.11）；系统 python 版本低时测试脚本会自动切到 `.venv`。
-- 主要模块：`action.py`、`mission.py`、`config/robot.yaml`、`locator/`、`vision/`、`test/`。
-- 默认串口配置 `/dev/ttyUSB0`，默认标定 `locator/out/locator_calib.yaml`。
-- 相机：`/dev/video0`（Jetson 上用 `ffmpeg -f v4l2 -video_size 640x360 -i /dev/video0 -frames:v 1 -y /tmp/x.jpg` 抓图）。
-- 三环检测程序由 `test/run_ring_test.sh` 编译/启动，产物 `test/build/test_ring_detect`；locator 服务 `locator/build/locator --server --calib ... --config ...`。
-- 上位机工程有自己的本地修改和未提交文件；修改前先 `cd /home/baimi/robocup2027_noros && git status`，不要覆盖用户本地改动。
+- 工程路径：`/home/cat/robocup2027_noros`；本地副本 `E:\robocup2027_noros`；GitHub 远端 `baimixiaofan/robocup2027_noros` 的 `main`（2027-01-02 部署提交 `06ec24c`）。
+- Python：`/home/cat/robocup2027_noros/.venv/bin/python`（系统 Python 3.10.12 建的 venv，含 pyyaml / pyserial / numpy 2.2.6 / opencv-python-headless 4.10.0.84）；`./run.sh` 会自动使用 `.venv`。
+- 编译环境：系统 `g++ 11.4`、`libopencv-dev` / `libopencv-contrib-dev` 4.5.4（含 WeChatQRCode）；ONNX Runtime 1.16.3 aarch64 的 `libonnxruntime.so*` 放在 `vision/third_party/onnxruntime/lib`（来自 NuGet 包，被 gitignore，不入库）。
+- 三环模型走 ONNX Runtime：`config/robot.yaml` 的 `ring_yolo_model` 指向 `vision/models/yolov8n_merged.onnx`（RK3588S2 没有 TensorRT/CUDA），单图 YOLO 推理约 160 ms/帧。
+- C++ 产物：`vision/build/detector`、`qr/build/scanner`、`locator/build/locator`，由 `bash vision/build.sh`、`bash qr/build.sh`、`bash locator/build_locator.sh` 生成。
+- 默认串口配置 `/dev/ttyUSB0`，默认标定 `locator/out/locator_calib.yaml`；`cat` 已加入 `dialout`、`video` 组（重新 SSH 登录后生效）。
+- 相机：`/dev/video0` 物块识别、`/dev/video1` 扫码（`config/robot.yaml` 默认 vision 0 / qr 1）；用 `v4l2-ctl --list-devices` 查看实际枚举。
+- 2027-01-02 部署时板子还未接相机和 USB 串口（无 `/dev/video*`、`/dev/ttyUSB*`），已完成离线验证：`locator --self-test`、`locator/test_locator.py`、`test/qr/test_scan.py`（189 项）、`test/qr/test_client.py`（26 项）、`detector --image` 加载 YOLO ONNX Runtime、Python 全模块导入/编译均通过；接上硬件后再做相机/串口联调。
+- 板上是干净的 git 工作区；修改前先 `cd /home/cat/robocup2027_noros && git status`，不要覆盖用户本地改动。
+- 本机访问 GitHub：`~/.gitconfig` 里 `http.proxy=http://127.0.0.1:7890` 当前未运行，且 `github.com` 默认解析地址不通；可用 `git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.112.3 -c http.proxy= -c https.proxy= <cmd>` 直连。Windows 检出的脚本是 CRLF，同步到板子后用板上 `git reset --hard` 恢复 LF（或用 `git archive`）。
 
-常用测试脚本（在 `/home/baimi/robocup2027_noros` 下运行）：
+常用测试脚本（在 `/home/cat/robocup2027_noros` 下运行）：
 
 ```sh
 # 三环取回装车，再从车上取回放到三环（完整往返）
@@ -103,6 +106,11 @@ ST-Link 常用操作：
 
 # 单次/三环定点抓取，默认 dry-run；加 --execute 才实际动作
 .venv/bin/python test/test_ring_grab.py --execute --rings 1,2,3
+
+# 料盘→环位放置 / 三环坐标核对 / 暂存区码垛（默认 dry-run）
+.venv/bin/python test/test_place_rings.py
+.venv/bin/python test/test_ring_coords.py
+.venv/bin/python test/test_stack.py
 
 # 其他：look 位、底盘移动、X 限位标定、三环重定位
 .venv/bin/python test/test_look_pose.py

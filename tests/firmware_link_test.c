@@ -870,6 +870,36 @@ static void CheckYawSafeZone(void)
     assert(fabsf(dm.positionRad * 57.29577951f - 242.855f) < 0.5f);
     send("{\"t\":\"stop\",\"id\":133,\"mech\":5}\n",2);
 }
+
+static void CheckDeckRegistration(void)
+{
+    /* 人工装料登记：校验 head/count 范围与类型，并同步到 ping 回包。 */
+    send("{\"t\":\"deck\",\"id\":140,\"mech\":5,\"head\":3,\"count\":1}\n",2);
+    expect("\"kind\":\"deck_done\"");
+    expect("\"ok\":false");
+    expect("\"reason\":\"invalid_head\"");
+    send("{\"t\":\"deck\",\"id\":141,\"mech\":5,\"head\":0,\"count\":4}\n",2);
+    expect("\"reason\":\"invalid_count\"");
+    send("{\"t\":\"deck\",\"id\":142,\"mech\":5,\"head\":0,\"count\":1.5}\n",2);
+    expect("\"reason\":\"invalid_request\"");
+    send("{\"t\":\"deck\",\"id\":143,\"mech\":5}\n",2);
+    expect("\"reason\":\"invalid_request\"");
+    send("{\"t\":\"deck\",\"id\":144,\"mech\":5,\"head\":1,\"count\":2}\n",2);
+    expect("\"kind\":\"deck_done\"");
+    expect("\"ok\":true");
+    expect("\"count\":2");
+    expect("\"head\":1");
+    send("{\"t\":\"ping\",\"id\":145}\n",1);
+    expect("\"count\":2");
+    expect("\"head\":1");
+    /* 只改 head 时保留 count；只改 count 时保留 head。 */
+    send("{\"t\":\"deck\",\"id\":146,\"mech\":5,\"head\":0}\n",2);
+    expect("\"count\":2");
+    expect("\"head\":0");
+    send("{\"t\":\"deck\",\"id\":147,\"mech\":5,\"count\":0}\n",2);
+    expect("\"count\":0");
+    expect("\"head\":0");
+}
 #endif
 
 static void CheckXLimitCalibration(void)
@@ -1163,6 +1193,7 @@ int main(void){
     CheckStart();
     CheckAutoCadTransfer();
     CheckYawSafeZone();
+    CheckDeckRegistration();
 #endif
     CheckXLimitCalibration();
     puts("PASS link, continuous jog, measured-position correction and fixed look without teaching");

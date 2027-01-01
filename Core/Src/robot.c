@@ -876,7 +876,7 @@ static void Dispatch(const Request *request)
     if (start.active && !start.zone &&
         (request->type == CMD_MOVE || request->type == CMD_TURN ||
          request->type == CMD_ACTUATE || request->type == CMD_MOTOR ||
-         request->type == CMD_CALX))
+         request->type == CMD_CALX || request->type == CMD_DECK))
     {
         Fail(request->type, request->id, "start", "start_armed");
         return;
@@ -1001,6 +1001,35 @@ static void Dispatch(const Request *request)
         AutoSequenceActive())
     {
         Fail(request->type, request->id, "dispatch", "busy");
+        return;
+    }
+    if (request->type == CMD_DECK)
+    {
+        if (deck.reconcile)
+        {
+            Fail(request->type, request->id, "deck", "deck_reconcile");
+            return;
+        }
+        uint32_t head = request->hasHead ? request->head : deck.head;
+        uint32_t count = request->hasCount ? request->count : deck.count;
+        if (head >= SLOT_COUNT)
+        {
+            Fail(request->type, request->id, "deck", "invalid_head");
+            return;
+        }
+        if (count > SLOT_COUNT)
+        {
+            Fail(request->type, request->id, "deck", "invalid_count");
+            return;
+        }
+        deck.head = (uint8_t)head;
+        deck.count = (uint8_t)count;
+        deck.hasLast = false;
+        deck.reconcile = false;
+        char data[48];
+        snprintf(data, sizeof(data), "\"count\":%u,\"head\":%u",
+                 (unsigned)deck.count, (unsigned)deck.head);
+        Send(kind, &request->id, true, data);
         return;
     }
     if (request->type == CMD_ACTUATE && request->code < OP_MOVE)

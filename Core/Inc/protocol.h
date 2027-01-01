@@ -9,7 +9,7 @@
 typedef enum
 {
     CMD_UNKNOWN, CMD_PING, CMD_STOP, CMD_MOVE, CMD_TURN, CMD_ACTUATE, CMD_DISPLAY, CMD_MOTOR, CMD_CALX,
-    CMD_START
+    CMD_DECK, CMD_START
 } Command;
 
 typedef enum
@@ -38,6 +38,8 @@ typedef struct
     const char *op;            /* calx 子命令：home_in / home_out / set_in / set_out / status */
     float mm;                  /* calx set_in / set_out 的夹持点回转半径（毫米） */
     bool hasMm;
+    uint32_t head, count;      /* deck 人工装料登记：料盘队首槽位与料块数，均可省略 */
+    bool hasHead, hasCount;
     StartMode startMode;       /* start 的子命令：dual / single / poll */
 } Request;
 

@@ -5,14 +5,14 @@
 #include <string.h>
 
 static const char *const types[] = {
-    "", "ping", "stop", "move", "turn", "actuate", "display", "motor", "calx", "start"
+    "", "ping", "stop", "move", "turn", "actuate", "display", "motor", "calx", "deck", "start"
 };
 
 const char *Protocol_Event(Command type)
 {
     static const char *const kinds[] = {
         "error", "pong", "stop_done", "move_done", "turn_done", "actuate_done", "display_done", "motor_done",
-        "calx_done", "start_done"
+        "calx_done", "deck_done", "start_done"
     };
     return kinds[type];
 }
@@ -203,14 +203,14 @@ static bool ReadValue(char **cursor, Value *value)
 
 enum Field
 {
-    TYPE, ID, MECH, CODE, X, Y, ANGLE, SPEED, TEXT, PARAMS, ACK_LAST_ID, OP, MM, PX, PY, PZ, UNKNOWN
+    TYPE, ID, MECH, CODE, X, Y, ANGLE, SPEED, TEXT, PARAMS, ACK_LAST_ID, OP, MM, HEAD, COUNT, PX, PY, PZ, UNKNOWN
 };
 
 static enum Field FieldIndex(const char *key, bool nested)
 {
     static const char *const keys[] = {
         "t", "id", "mech", "code", "x", "y", "angle", "speed", "text", "params", "ack_last_id", "op", "mm",
-        "x", "y", "z"
+        "head", "count", "x", "y", "z"
     };
     for (unsigned i = nested ? PX : TYPE; i < (nested ? UNKNOWN : PX); ++i)
     {
@@ -316,6 +316,15 @@ bool Protocol_Parse(char *line, Request *req)
             req->hasMm = f[MM].isNumber;
             return f[OP].string != NULL && f[OP].string[0] != '\0' &&
                    (!f[MM].present || f[MM].isNumber);
+        case CMD_DECK:
+            /* 人工装料登记：mech=5，head 为队首槽位、count 为料盘上的料块数，至少给一个。 */
+            req->hasHead = f[HEAD].isInteger;
+            req->head = f[HEAD].integer;
+            req->hasCount = f[COUNT].isInteger;
+            req->count = f[COUNT].integer;
+            return f[MECH].isInteger && req->mech == ROBOT_OPERATOR_ID &&
+                   (f[HEAD].present || f[COUNT].present) &&
+                   (!f[HEAD].present || req->hasHead) && (!f[COUNT].present || req->hasCount);
         case CMD_START:
             if (!f[OP].string) return false;
             if (!strcmp(f[OP].string, "dual")) req->startMode = START_DUAL;

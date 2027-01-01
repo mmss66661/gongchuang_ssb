@@ -28,8 +28,8 @@ typedef struct
 
 /* 按键标定和正常取放共用同一份轴参数。 */
 extern ArmAxis lift, reach;
-#define ARM_LIFT_DEFAULT  {ROBOT_Z_ID, GEO_Z_MM_PER_REV, NAN, NAN, NAN, 90}
-#define ARM_REACH_DEFAULT {ROBOT_X_ID, GEO_X_MM_PER_REV, NAN, NAN, NAN, 90}
+#define ARM_LIFT_DEFAULT  {ROBOT_Z_ID, GEO_Z_MM_PER_REV, NAN, NAN, NAN, 120}
+#define ARM_REACH_DEFAULT {ROBOT_X_ID, GEO_X_MM_PER_REV, NAN, NAN, NAN, 120}
 
 /* 实测 look 位达妙反馈 +90° 时机械臂朝车右（云台系 -90°，相机在云台右侧约 0.142 m）。
  * 三环标定（60°~120° 五姿态相机轨迹拟合，残差 1.1 mm）得相机方向 = 反馈角 - 175.2°，
@@ -38,8 +38,8 @@ extern ArmAxis lift, reach;
  * 2026-12-31 按实车放料位置再整体 +1.5°，取 180.6°。 */
 #define ARM_YAW_RATIO        1.0f
 #define ARM_YAW_ZERO_DEG     180.6f
-#define ARM_YAW_SPEED_DPS    110.0f
-#define ARM_LOOK_YAW_SPEED_DPS 110.0f
+#define ARM_YAW_SPEED_DPS    150.0f
+#define ARM_LOOK_YAW_SPEED_DPS 150.0f
 #define ARM_LOOK_READY_MS    1200u
 #define ARM_YAW_TOL_DEG       1.0f
 

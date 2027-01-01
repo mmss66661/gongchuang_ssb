@@ -10,7 +10,7 @@
 
 ## 本机连接
 
-本机（Windows，Git Bash）同时连接 ST-Link 和 Jetson，可以在同一环境里调上下位机：
+本机（Windows，Git Bash）同时连接 ST-Link、Jetson 和鲁班猫4，可以在同一环境里调上下位机：
 
 - **ST-Link**：`D:\ST\STM32CubeCLT_1.19.0\STM32CubeProgrammer\bin\STM32_Programmer_CLI`
 - **Jetson**：`ssh jetson`（用户 `baimi`），上位机工程在 `/home/baimi/robocup2027_noros`
@@ -40,6 +40,20 @@ ST-Link 常用操作：
 - 上电/复位后，若 Flash 已有 X 轴限位标定，固件会自动先抬 Z 再回 X 内端，约十几秒；期间 `calx` 返回 `busy`。自动准备完成后 `ping` 应显示 `arm_calibrated=true`。
 - 复位会清空 MCU RAM 内的装车计数 `count`。正式跑取放测试前保持 `count=0`，否则槽位会顺延甚至 `deck_full`。
 - `calx disable` 后 Z 轴无抱闸，会掉到机械底限位；松开机械臂前必须先托住或放到低处。
+
+## 鲁班猫4（LubanCat-4，RK3588S2）
+
+野火 LubanCat-4 已刷 **Ubuntu 22.04.5 LTS**（内核 `6.1.172`，主机名 `lubancat4`，16GB 内存 / 128GB eMMC），用户名 `cat`。本机已配置 SSH 免密（Windows 公钥在板子 `/home/cat/.ssh/authorized_keys`），直接 `ssh cat@IP` 即可；密码与 sudo 密码见用户设置，不写入本文件。
+
+- **网线直连电脑**（Windows WLAN 属性 → 共享给「以太网」）：`eth0` 静态 `192.168.137.70/24`，网关/DNS `192.168.137.1` → `ssh cat@192.168.137.70`
+- **WiFi**：`wlan0` 连 `BAIMIWIFI`（密码见用户），DHCP `10.197.107.69/24`，网关 `10.197.107.173`；电脑也要连同一 WiFi 才能访问，IP 可能变化
+- 无线网卡：Mini-PCIe（Mini-PCIe，`wlan0` + 蓝牙 `hci0`）
+- 主机名 `lubancat4` 暂无 mDNS 解析（avahi 未装），用 IP 连接
+- 刷机工具与镜像在 `E:\LubanCat4`：`tools\RKDevTool_v3.37_for_window`（含 `rk3588_spl_loader_v1.17.113.bin`）、`images\2026-10-17-ubuntu-22.04-server-arm64-lubancat-generic-rk3588.img`、`docs\刷机说明.md`
+- 注意：
+  - 网线直连时需 Windows 开启 ICS 共享（WLAN → 以太网）；已改静态 IP，不再依赖 DHCP。
+  - 刷机须用 MASKROM 模式 + 解压后的 `.img`，不能直接选 `.xz`。
+  - `usb0`（OTG 口连电脑时出现）会尝试 DHCP，不影响使用。
 
 ## 上下位机串口通信
 

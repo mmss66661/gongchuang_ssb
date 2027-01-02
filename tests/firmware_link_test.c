@@ -866,12 +866,12 @@ static void CheckYawSafeZone(void)
          "\"params\":{\"x\":-0.19,\"y\":0.0,\"z\":0.155}}\n",4);
     expect("target_out_of_range");
     assert(liftMoves == beforeLift);
-    /* 蓝环（反馈约 50°）转示教料盘点（反馈约 245.9°）不能经 0° 穿过元件区，
-     * 应选正向 +195.9° 的等效分支而不是 -164.1°。 */
+    /* 蓝环（反馈约 50°）转示教料盘点（反馈约 244.9°）不能经 0° 穿过元件区，
+     * 应选正向 +194.9° 的等效分支而不是 -165.1°。 */
     send("{\"t\":\"actuate\",\"id\":132,\"mech\":5,\"code\":53,"
          "\"params\":{\"x\":-0.1405,\"y\":-0.1906,\"z\":0.0}}\n",260);
     expect("\"stage\":\"loaded\"");
-    assert(fabsf(dm.positionRad * 57.29577951f - 245.855f) < 0.5f);
+    assert(fabsf(dm.positionRad * 57.29577951f - 244.855f) < 0.5f);
     send("{\"t\":\"stop\",\"id\":133,\"mech\":5}\n",2);
 }
 

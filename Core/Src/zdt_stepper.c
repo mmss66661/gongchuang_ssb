@@ -49,6 +49,8 @@ static void zdt_dbg_record_command(uint32_t command,
     zdt_dbg_last_command = command;
     zdt_dbg_last_command_ms = HAL_GetTick();
     zdt_dbg_last_hal_status = halStatus;
+    /* 写配置帧有 33 字节，调试缓存只保留可容纳的前缀。 */
+    if (length > sizeof(zdt_dbg_last_frame)) length = sizeof(zdt_dbg_last_frame);
     zdt_dbg_last_frame_length = length;
 
     for (uint8_t index = 0; index < length; ++index)
@@ -59,7 +61,7 @@ static void zdt_dbg_record_command(uint32_t command,
 
 static HAL_StatusTypeDef WriteFrame(uint32_t command, uint8_t *frame, uint8_t length)
 {
-    /* 最长帧 13 字节，115200 下约 1.13 ms。只等本地发送，不在这里等驱动器。 */
+    /* 最长配置帧 33 字节，115200 下约 2.87 ms。这里只等本地发送。 */
     HAL_StatusTypeDef status = HAL_UART_Transmit(&huart4, frame, length, 4u);
     zdt_dbg_uart_tx_count++;
     if (status != HAL_OK)
@@ -582,6 +584,8 @@ bool ZDT_MonitorPoll(bool allowCadReference, bool idle)
      * 并把堵转保护放宽到 3000mA / 12000ms；写入后参数一致就不再重复写。 */
     static uint8_t cfgFixStage;
     static uint8_t fixCfg[28];
+    /* 读取失败时缓存为空，禁止据此写入驱动器的持久配置。 */
+    if (zdt_dbg_cfg_status[3] != HAL_OK) cfgFixStage = 2u;
     if (cfgFixStage < 2u)
     {
         if (cfgFixStage == 0u)

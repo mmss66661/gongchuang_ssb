@@ -140,6 +140,15 @@ static void Fail(Command type, uint32_t id, const char *stage, const char *reaso
                  "\"count\":%u,\"head\":%u,\"committed\":%s", stage, reason,
                  (unsigned)active.transfer.slot, (unsigned)deck.count, (unsigned)deck.head,
                  active.committed ? "true" : "false");
+    else if ((type == CMD_MOVE || type == CMD_TURN) && !strcmp(stage, "drive") &&
+             (!strncmp(reason, "motor_", 6) || !strcmp(reason, "position_error") ||
+              !strcmp(reason, "stall")))
+    {
+        uint8_t wheel;
+        const char *phase = Chassis_StopPhase(&wheel);
+        snprintf(data, sizeof(data), "\"stage\":\"drive\",\"reason\":\"%s\",\"wheel\":%u,\"phase\":\"%s\"",
+                 reason, (unsigned)wheel, phase);
+    }
     else snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\"", stage, reason);
     Send(Protocol_Event(type), &id, false, data);
 }

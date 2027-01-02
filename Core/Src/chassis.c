@@ -16,6 +16,13 @@
 /* 四轮都进容差后再等一小段，确认轮子已停稳才回报完成；否则上位机紧接着
  * 下发的相对指令会在轮子仍在收尾时读起点，导致本段行程对不上而超时。 */
 #define CHASSIS_SETTLE_MS           300u
+/* 长平移结束时，单轮可能静止在目标附近但未进入到位窗口。
+ * 仅允许修正一圈以上行程的末端偏差，修正范围约 5.6 mm，静止抖动约 0.12 mm。 */
+#define CHASSIS_TRIM_MAX_COUNTS     1536
+#define CHASSIS_TRIM_STILL_COUNTS   32
+#define CHASSIS_TRIM_RPM            20u
+#define CHASSIS_TRIM_ATTEMPTS       2u
+#define ALL_WHEELS                  ((1u << WHEEL_COUNT) - 1u)
 
 typedef struct
 {
@@ -264,7 +271,7 @@ HAL_StatusTypeDef Chassis_RunStartupDemo(uint32_t bootMs)
 typedef enum
 {
     PROBE, ENABLE_WHEEL, READ_START, QUEUE, SYNC, CHECK_FLAGS, CHECK_TRAVEL,
-    STALL_CLEAR, STALL_RETRY, STALL_QUEUE, SETTLE, COMPLETE
+    STALL_CLEAR, STALL_RETRY, STALL_QUEUE, SETTLE, COMPLETE, TRIM_WHEEL
 } DrivePhase;
 
 static struct
@@ -291,6 +298,11 @@ static struct
     uint32_t stallClearMs;
     uint32_t retryPulses;
     uint8_t retryDirection;
+    Wheel trimWheel;
+    uint8_t trimAttempts;
+    int64_t trimError;
+    uint32_t trimSince;
+    DrivePhase stoppedPhase;
 } drive;
 
 static BodyMotion lastMotion, integrated;
@@ -311,6 +323,8 @@ static const char *Plan(float forwardMm, float leftMm, float angleDeg)
     drive.stallResume = false;
     drive.stallClearMs = 0u;
     drive.settling = false;
+    drive.trimWheel = WHEEL_COUNT;
+    drive.trimAttempts = 0u;
     if (forwardMm == 0 && leftMm == 0 && angleDeg == 0)
     {
         drive.phase = COMPLETE;
@@ -381,9 +395,59 @@ const char *Chassis_BeginTurn(float degrees, float degreesPerSec)
 
 HAL_StatusTypeDef Chassis_Stop(void)
 {
+    drive.stoppedPhase = drive.phase;
     drive.phase = COMPLETE;
     chassis_dbg_motor_id = 0;
     return ZDT_Stepper_Stop(0u);
+}
+
+const char *Chassis_StopPhase(uint8_t *address)
+{
+    static const char *const names[] = {
+        "probe", "enable", "read_start", "queue", "sync", "check_flags", "check_travel",
+        "stall_clear", "stall_retry", "stall_queue", "settle", "complete", "trim"
+    };
+    *address = drive.stoppedPhase == SYNC ? 0u : wheels[drive.wheel].address;
+    return names[drive.stoppedPhase];
+}
+
+static int64_t RemainingCounts(Wheel i, int64_t counts)
+{
+    int64_t expected = (int64_t)drive.pulses[i] * ZDT_POSITION_COUNTS_PER_REV /
+                       ZDT_PULSES_PER_REVOLUTION;
+    if (drive.direction[i] == ZDT_MOTOR_DIR_CCW) expected = -expected;
+    return drive.start[i] + expected - counts;
+}
+
+static void PrepareCorrection(int64_t remaining, DrivePhase phase)
+{
+    int64_t magnitude = remaining < 0 ? -remaining : remaining;
+    drive.retryPulses = (uint32_t)((magnitude * ZDT_PULSES_PER_REVOLUTION +
+                                   ZDT_POSITION_COUNTS_PER_REV / 2) / ZDT_POSITION_COUNTS_PER_REV);
+    drive.retryDirection = remaining >= 0 ? ZDT_MOTOR_DIR_CW : ZDT_MOTOR_DIR_CCW;
+    drive.phase = phase;
+}
+
+/* 以首个样本为基准，避免把低速爬行误判为静止。其余三轮必须持续在窗口内。 */
+static bool IsolatedWheelStopped(Wheel i, int64_t remaining, uint32_t now)
+{
+    const uint8_t mask = ZDT_STATUS_ENABLED | ZDT_STATUS_STALL | ZDT_STATUS_STALL_PROTECTION;
+    if (drive.turning || drive.pulses[i] < ZDT_PULSES_PER_REVOLUTION ||
+        drive.reached != (ALL_WHEELS ^ (1u << i)) ||
+        (chassis_dbg_motor_flags[i] & mask) != ZDT_STATUS_ENABLED)
+    {
+        drive.trimWheel = WHEEL_COUNT;
+        return false;
+    }
+    if (drive.trimWheel != i || remaining < drive.trimError - CHASSIS_TRIM_STILL_COUNTS ||
+        remaining > drive.trimError + CHASSIS_TRIM_STILL_COUNTS)
+    {
+        drive.trimWheel = i;
+        drive.trimError = remaining;
+        drive.trimSince = now;
+        return false;
+    }
+    return now - drive.trimSince >= CHASSIS_SETTLE_MS;
 }
 
 static HAL_StatusTypeDef CheckHeading(HWT101_Sample imu, uint32_t now, const char **reason)
@@ -436,6 +500,8 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
                     ++drive.stallRetryCount[i];
                     ++drive.stallRetries;
                     drive.reached &= (uint8_t)~bit;
+                    drive.settling = false;
+                    drive.trimWheel = WHEEL_COUNT;
                     drive.stallResume = true;
                     drive.phase = STALL_CLEAR;
                     break;
@@ -491,14 +557,13 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
             status = ZDT_PollPosition(address, &counts);
             if (status != HAL_OK) break;
             chassis_dbg_travel[i] = (int32_t)(counts - drive.start[i]);
-            drive.phase = CHECK_FLAGS;
-            drive.wheel = (i + 1) % WHEEL_COUNT;
             if (TravelMatches(counts - drive.start[i], drive.pulses[i]))
             {
+                if (drive.trimWheel == i) drive.trimWheel = WHEEL_COUNT;
                 drive.delta[i] = wheels[i].forwardDirection == ZDT_MOTOR_DIR_CW
                                ? counts - drive.start[i] : drive.start[i] - counts;
                 drive.reached |= 1u << i;
-                if (drive.reached == (1u << WHEEL_COUNT) - 1u)
+                if (drive.reached == ALL_WHEELS)
                 {
                     if (!drive.settling)
                     {
@@ -512,6 +577,7 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
                         drive.phase = drive.turning ? SETTLE : COMPLETE;
                         drive.lastYawMs = imu.yawMs;
                         drive.settledMs = now;
+                        break;
                     }
                 }
             }
@@ -519,6 +585,32 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
             {
                 drive.reached &= ~(1u << i);
                 drive.settling = false;
+                int64_t remaining = RemainingCounts(i, counts);
+                if (IsolatedWheelStopped(i, remaining, now))
+                {
+                    if (remaining < -CHASSIS_TRIM_MAX_COUNTS || remaining > CHASSIS_TRIM_MAX_COUNTS ||
+                        drive.trimAttempts >= CHASSIS_TRIM_ATTEMPTS)
+                    {
+                        *reason = "position_error";
+                        return HAL_ERROR;
+                    }
+                    ++drive.trimAttempts;
+                    PrepareCorrection(remaining, TRIM_WHEEL);
+                    break;
+                }
+            }
+            drive.phase = CHECK_FLAGS;
+            drive.wheel = (i + 1) % WHEEL_COUNT;
+            break;
+        case TRIM_WHEEL:
+            status = ZDT_PollMoveRelative(address, drive.retryDirection, CHASSIS_TRIM_RPM,
+                                          0u, drive.retryPulses);
+            if (status == HAL_OK)
+            {
+                /* 重新核对所有轮的实际行程，保持原始起点和目标。 */
+                drive.reached = 0;
+                drive.trimWheel = WHEEL_COUNT;
+                drive.phase = CHECK_FLAGS;
             }
             break;
         case STALL_CLEAR:
@@ -548,25 +640,7 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason)
                 drive.wheel = (i + 1) % WHEEL_COUNT;
                 break;
             }
-            {
-                int64_t expected = (int64_t)drive.pulses[i] * ZDT_POSITION_COUNTS_PER_REV /
-                                   ZDT_PULSES_PER_REVOLUTION;
-                int64_t signedExpected = drive.direction[i] == ZDT_MOTOR_DIR_CW
-                                       ? expected : -expected;
-                int64_t remaining = drive.start[i] + signedExpected - counts;
-                int64_t magnitude = remaining < 0 ? -remaining : remaining;
-                uint32_t pulses = (uint32_t)((magnitude * ZDT_PULSES_PER_REVOLUTION +
-                                              ZDT_POSITION_COUNTS_PER_REV / 2) /
-                                             ZDT_POSITION_COUNTS_PER_REV);
-                if (pulses == 0)
-                {
-                    drive.phase = CHECK_FLAGS;
-                    break;
-                }
-                drive.retryPulses = pulses;
-                drive.retryDirection = remaining >= 0 ? ZDT_MOTOR_DIR_CW : ZDT_MOTOR_DIR_CCW;
-                drive.phase = STALL_QUEUE;
-            }
+            PrepareCorrection(RemainingCounts(i, counts), STALL_QUEUE);
             break;
         case STALL_QUEUE:
             status = ZDT_PollMoveRelative(address, drive.retryDirection, drive.rpm[i],

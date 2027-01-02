@@ -37,6 +37,8 @@ const char *Chassis_BeginMove(float xMeters, float yMeters);
 const char *Chassis_BeginTurn(float degrees, float degreesPerSec);
 HAL_StatusTypeDef Chassis_Poll(const char **reason);
 HAL_StatusTypeDef Chassis_Stop(void);
+/* 停机前正在执行的底盘阶段及轮驱地址，广播同步时地址为 0。 */
+const char *Chassis_StopPhase(uint8_t *address);
 
 /* 最近一段已完成运动的轮式里程估计，世界位姿从启动时的车体中心起算。
  * 转向校正段也累计。停机打断的残余位移和打滑不包含在内。 */

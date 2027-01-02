@@ -25,6 +25,10 @@ static int32_t offsets[7];
 static int32_t queued[5];
 static uint32_t driveReadyMs;
 static bool drivePending, displayedHostOnline;
+static uint8_t missedWheel, timeoutWheel;
+static int32_t endError, correction;
+static unsigned correctionCount;
+static bool stuckWheel;
 static unsigned rpm, servo, jog, stops;
 static unsigned liftMoves, wheelMoves, trayMoves;
 static unsigned yawWrites;
@@ -133,13 +137,14 @@ static void FinishDrive(void)
 {
     if (!drivePending || tick<driveReadyMs) return;
     for (int i=1;i<=4;i++) counts[i]+=lround(queued[i]*65536./3200);
+    if (missedWheel) counts[missedWheel]+=endError;
     drivePending=false;
 }
 HAL_StatusTypeDef ZDT_PollFlags(uint8_t a,uint8_t *f)
 {
     FinishDrive();
     *f=ZDT_GetFeedback(a).flags;
-    if (a<=4 && drivePending) *f &= ~ZDT_STATUS_AT_TARGET;
+    if ((a<=4 && drivePending) || a==missedWheel) *f &= ~ZDT_STATUS_AT_TARGET;
     return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollEnable(uint8_t id){
@@ -152,7 +157,10 @@ HAL_StatusTypeDef ZDT_PollEnableState(uint8_t id,bool enabled){
     else disabledAxes |= (1u << id);
     return HAL_OK;
 }
-HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){*p=counts[a];return HAL_OK;}
+HAL_StatusTypeDef ZDT_PollPosition(uint8_t a,int64_t *p){
+    if (a==timeoutWheel && drivePending) return HAL_TIMEOUT;
+    *p=counts[a];return HAL_OK;
+}
 HAL_StatusTypeDef ZDT_PollAbsolute(uint8_t a,int32_t p,uint16_t r,uint8_t acc){
     if(a==ROBOT_Z_ID)liftMoves++;
     counts[a]=lround(p*65536./3200);
@@ -174,6 +182,13 @@ HAL_StatusTypeDef ZDT_PollQueue(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint3
     assert(a>=1&&a<=4);wheelMoves++;queued[a]=d?-(int)n:(int)n;rpm=r;return HAL_OK;
 }
 HAL_StatusTypeDef ZDT_PollMoveRelative(uint8_t a,uint8_t d,uint16_t r,uint8_t acc,uint32_t n){
+    if (a<=4 && missedWheel) {
+        assert(a==missedWheel && !drivePending && r<=24 && n<=100);
+        correction=(d ? -1 : 1)*(int32_t)n;
+        ++correctionCount;
+        if (!stuckWheel) counts[a]+=lround(correction*65536./3200);
+        return HAL_OK;
+    }
     if (a == ROBOT_X_ID)
     {
         if (!xLimitMotion) return HAL_OK;
@@ -216,6 +231,78 @@ static void expect(const char *s){if(!strstr(tx,s)){fprintf(stderr,"missing %s i
 #define LOOK "{\"t\":\"actuate\",\"id\":11,\"mech\":5,\"name\":\"operator\",\"code\":55,\"params\":{\"x\":0,\"y\":0,\"z\":0.25}}\n"
 #define FETCH "{\"t\":\"actuate\",\"id\":12,\"mech\":5,\"code\":51,\"params\":{\"x\":0.18,\"y\":-0.05,\"z\":0.06}}\n"
 #define MOVE "{\"t\":\"actuate\",\"id\":13,\"mech\":5,\"code\":55,\"params\":{\"x\":0.18,\"y\":-0.05,\"z\":0.06}}\n"
+
+static void CheckDriveEndpoint(void)
+{
+    const char *first="{\"t\":\"move\",\"id\":94,\"x\":1.05,\"y\":0.2318}\n";
+    /* 2 区现场记录：左后轮走到 353062 计数后停住，另外三轮已经到位。 */
+    driveReadyMs=tick+200;
+    missedWheel=1;
+    endError=1237;
+    send(first,85);
+    assert(!*tx && !correctionCount && queued[1]==17179);
+    poll(60);
+    assert(!*tx);
+    poll(85);
+    expect("\"kind\":\"move_done\",\"id\":94,\"ok\":true");
+    assert(correctionCount==1 && correction==-60);
+
+    /* 反向轮子和正常的下一段以新起点计算。 */
+    missedWheel=4;
+    endError=-1237;
+    send(first,220);
+    expect("\"ok\":true");
+    assert(correctionCount==2 && correction==60);
+    missedWheel=0;
+    send("{\"t\":\"move\",\"id\":95,\"x\":-0.0065,\"y\":0.8545}\n",120);
+    expect("\"kind\":\"move_done\",\"id\":95,\"ok\":true");
+    assert(correctionCount==2);
+
+    /* 短距离对位、大偏差和仍在运动时都不能触发单轮纠偏。 */
+    missedWheel=1;
+    endError=1237;
+    send("{\"t\":\"move\",\"id\":96,\"x\":0.01,\"y\":0}\n",180);
+    assert(!*tx && correctionCount==2);
+    send("{\"t\":\"stop\",\"id\":97}\n",2);
+    endError=4000;
+    send(first,180);
+    expect("\"reason\":\"position_error\"");
+    expect("\"wheel\":1");
+    assert(correctionCount==2);
+    endError=1237;
+    motorStatus[1]=ZDT_STATUS_STALL;
+    send(first,180);
+    assert(!*tx && correctionCount==2);
+    send("{\"t\":\"stop\",\"id\":98}\n",2);
+    motorStatus[1]=0;
+    send(first,30);
+    for (int i=0;i<12;++i) {
+        counts[1]-=50;
+        poll(10);
+    }
+    assert(!*tx && correctionCount==2);
+    send("{\"t\":\"stop\",\"id\":99}\n",2);
+    poll(100);
+    assert(correctionCount==2);
+
+    stuckWheel=true;
+    send(first,320);
+    expect("\"ok\":false");
+    expect("\"reason\":\"position_error\"");
+    expect("\"wheel\":1");
+    assert(correctionCount==4);
+    stuckWheel=false;
+    missedWheel=0;
+
+    timeoutWheel=2;
+    driveReadyMs=tick+200;
+    send(first,40);
+    expect("\"reason\":\"motor_timeout\"");
+    expect("\"wheel\":2");
+    expect("\"phase\":\"check_travel\"");
+    assert(!drivePending);
+    timeoutWheel=0;
+}
 
 static void CheckStart(void)
 {
@@ -1138,6 +1225,7 @@ int main(void){
     if (strstr(tx,"duration_range")) { fprintf(stderr,"long move unexpectedly rejected: %s\n",tx);exit(1); }
     send("{\"t\":\"stop\",\"id\":8}\n",1);
     assert(!drivePending);
+    CheckDriveEndpoint();
     motorStatus[ROBOT_X_ID]|=ZDT_STATUS_STALL_PROTECTION;
     poll(12);send(LOOK,2);expect("axis_stall");
     motorStatus[ROBOT_X_ID]=0;

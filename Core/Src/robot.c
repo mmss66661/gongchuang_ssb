@@ -146,8 +146,12 @@ static void Fail(Command type, uint32_t id, const char *stage, const char *reaso
     {
         uint8_t wheel;
         const char *phase = Chassis_StopPhase(&wheel);
-        snprintf(data, sizeof(data), "\"stage\":\"drive\",\"reason\":\"%s\",\"wheel\":%u,\"phase\":\"%s\"",
-                 reason, (unsigned)wheel, phase);
+        int32_t error;
+        char detail[40] = "";
+        if (!strcmp(reason, "position_error") && Chassis_TravelError(&wheel, &error))
+            snprintf(detail, sizeof(detail), ",\"error_counts\":%ld", (long)error);
+        snprintf(data, sizeof(data), "\"stage\":\"drive\",\"reason\":\"%s\",\"wheel\":%u,\"phase\":\"%s\"%s",
+                 reason, (unsigned)wheel, phase, detail);
     }
     else snprintf(data, sizeof(data), "\"stage\":\"%s\",\"reason\":\"%s\"", stage, reason);
     Send(Protocol_Event(type), &id, false, data);
@@ -1341,7 +1345,13 @@ static void PollAction(bool monitorBusy)
     if (status == HAL_BUSY) return;
     if (status == HAL_OK)
     {
-        Send(Protocol_Event(active.type), &active.id, true, "");
+        uint8_t wheel;
+        int32_t error;
+        char data[80] = "";
+        if (active.type == CMD_MOVE && Chassis_TravelError(&wheel, &error))
+            snprintf(data, sizeof(data), "\"wheel\":%u,\"phase\":\"check_travel\",\"error_counts\":%ld",
+                     (unsigned)wheel, (long)error);
+        Send(Protocol_Event(active.type), &active.id, true, data);
         active.type = CMD_UNKNOWN;
     }
     else

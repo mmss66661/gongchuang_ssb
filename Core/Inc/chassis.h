@@ -39,6 +39,8 @@ HAL_StatusTypeDef Chassis_Poll(const char **reason);
 HAL_StatusTypeDef Chassis_Stop(void);
 /* 停机前正在执行的底盘阶段及轮驱地址，广播同步时地址为 0。 */
 const char *Chassis_StopPhase(uint8_t *address);
+/* 平移结束时，返回超出精定位窗口最多的轮子和偏差计数，正值为多走。 */
+bool Chassis_TravelError(uint8_t *address, int32_t *error);
 
 /* 最近一段已完成运动的轮式里程估计，世界位姿从启动时的车体中心起算。
  * 转向校正段也累计。停机打断的残余位移和打滑不包含在内。 */

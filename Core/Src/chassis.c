@@ -8,7 +8,6 @@
 #define CHASSIS_DRIVER_READY_MS     500u
 #define CHASSIS_START_MS            2000u
 #define CHASSIS_PROBE_INTERVAL_MS   100u
-#define CHASSIS_MOVE_TIMEOUT_MS     3500u
 #define CHASSIS_POLL_INTERVAL_MS    20u
 /* 到位判据只按位置反馈核对，不再依赖 AT_TARGET 标志。容差 512 计数
  * （约 1.9 mm 轮缘）保证 move_done/turn 下发时轮子已基本停稳，避免上位机
@@ -119,8 +118,7 @@ static bool TravelMatches(int64_t delta, uint32_t pulses)
 static HAL_StatusTypeDef Chassis_WaitForWheels(const int64_t startCounts[WHEEL_COUNT],
                                              const uint32_t pulses[WHEEL_COUNT])
 {
-    uint32_t startedMs = HAL_GetTick();
-    do
+    for (;;)
     {
         bool allReached = true;
         uint8_t pendingAddress = 0u;
@@ -166,9 +164,7 @@ static HAL_StatusTypeDef Chassis_WaitForWheels(const int64_t startCounts[WHEEL_C
         }
         chassis_dbg_motor_id = pendingAddress;
         HAL_Delay(CHASSIS_POLL_INTERVAL_MS);
-    } while ((HAL_GetTick() - startedMs) < CHASSIS_MOVE_TIMEOUT_MS);
-
-    return HAL_TIMEOUT;
+    }
 }
 
 static HAL_StatusTypeDef Chassis_RunLeg(const ChassisLeg *leg, uint32_t bootMs)
@@ -346,7 +342,6 @@ static const char *Plan(float forwardMm, float leftMm, float angleDeg)
         if (drive.pulses[i] > longest) longest = drive.pulses[i];
     }
     if (!longest) return "below_resolution";
-    const float deadlineSec = ROBOT_DRIVE_TIMEOUT_MS / 1000.0f;
     if (!drive.turning)
     {
         float required = longest * 60.0f / (ROBOT_TRANSLATE_CRUISE_SEC * ZDT_PULSES_PER_REVOLUTION);
@@ -355,10 +350,6 @@ static const char *Plan(float forwardMm, float leftMm, float angleDeg)
     }
     float limit = drive.turning ? ROBOT_DRIVE_MAX_RPM : ROBOT_TRANSLATE_MAX_RPM;
     if (!(rpm >= 0.5f && rpm <= limit)) return "speed_range";
-    if (longest * 60.0f / (ZDT_PULSES_PER_REVOLUTION * (uint16_t)(rpm + 0.5f)) >= deadlineSec)
-    {
-        return "duration_range";
-    }
     for (Wheel i = LEFT_REAR; i < WHEEL_COUNT; ++i)
     {
         drive.rpm[i] = (uint16_t)(rpm * drive.pulses[i] / longest + 0.5f);

@@ -42,11 +42,5 @@
 #define ROBOT_CHASSIS_ID          3u
 #define ROBOT_OPERATOR_ID         5u
 #define ROBOT_HOST_ONLINE_MS      1000u  /* 仅用于首页在线标记 */
-/* 留出停机和回包时间，上位机分别在 8 s / 25 s 超时。 */
-#define ROBOT_DRIVE_TIMEOUT_MS    7800u
-#define ROBOT_OPERATOR_TIMEOUT_MS 24800u
-/* 上位机 55 号动作等待 20 秒；首次回 look 要抬升、收臂、回转、伸出、下降并复核，
- * 实测满行程超过 10 秒，固件留出 0.2 s 停机和回包时间。 */
-#define ROBOT_ARM_MOVE_TIMEOUT_MS 19800u
 
 #endif

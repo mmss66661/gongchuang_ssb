@@ -38,14 +38,12 @@ static struct
 {
     Command type;
     uint32_t id;
-    uint32_t startedMs;
     Transfer transfer;
     OperatorStage stage;
     bool committed;
 } active;
 
 /* 单电机测试：只驱动指定地址的步进电机，用于换电机/机械排查。 */
-#define MOTOR_TEST_TIMEOUT_MS   3000u
 #define MOTOR_TEST_TOL_COUNTS   3072u
 static struct
 {
@@ -54,7 +52,6 @@ static struct
     uint8_t addr, dir;
     uint16_t rpm;
     uint32_t pulses;
-    uint32_t startedMs;
     uint8_t stage;
     int64_t startCounts;
 } motorTest;
@@ -62,10 +59,8 @@ static struct
 volatile uint8_t motorTestLastResult = 0u;
 
 /* X 轴两端硬限位标定（串口 calx）：低速探测到挡块后由上位机输入两端半径。 */
-#define ROBOT_X_LIMIT_TIMEOUT_MS 30000u
 /* 上电后等待总线初始化与驱动器在线，先升 Z 到 look 高度，再自动做一次 X 内端回零。 */
 #define ROBOT_X_AUTO_HOME_DELAY_MS 1000u
-#define ROBOT_Z_AUTO_TIMEOUT_MS 20000u
 typedef enum
 {
     AUTO_Z_OFF, AUTO_Z_DELAY, AUTO_Z_ENABLE, AUTO_Z_PAIR, AUTO_Z_RAISE,
@@ -78,7 +73,6 @@ static struct
     bool active;
     bool autoHome;
     uint32_t id;
-    uint32_t startedMs;
     uint8_t direction;
     bool innerValid, outerValid;
     int64_t innerCounts, outerCounts;
@@ -558,7 +552,6 @@ static bool BeginXAutoHome(void)
     ZDT_CancelRequest();
     if (ArmLimit_Start(ZDT_MOTOR_DIR_CW)) return false;
     xLimit.id = 0;
-    xLimit.startedMs = HAL_GetTick();
     xLimit.direction = ZDT_MOTOR_DIR_CW;
     xLimit.innerValid = xLimit.outerValid = false;
     xLimit.autoHome = true;
@@ -657,7 +650,6 @@ static void HandleCalx(const Request *request)
         const char *error = ArmLimit_Start(ZDT_MOTOR_DIR_CW);
         if (error) { CalxFail(id, error); return; }
         xLimit.id = id;
-        xLimit.startedMs = HAL_GetTick();
         xLimit.direction = ZDT_MOTOR_DIR_CW;
         xLimit.innerValid = xLimit.outerValid = false;
         xLimit.autoHome = false;
@@ -684,7 +676,6 @@ static void HandleCalx(const Request *request)
         const char *error = ArmLimit_Start(ZDT_MOTOR_DIR_CCW);
         if (error) { CalxFail(id, error); return; }
         xLimit.id = id;
-        xLimit.startedMs = HAL_GetTick();
         xLimit.direction = ZDT_MOTOR_DIR_CCW;
         xLimit.outerValid = false;
         xLimit.autoHome = false;
@@ -992,7 +983,6 @@ static void Dispatch(const Request *request)
         motorTest.dir = (uint8_t)request->y;
         motorTest.rpm = (uint16_t)(request->speed + 0.5f);
         motorTest.pulses = (uint32_t)request->x;
-        motorTest.startedMs = lastHostMs;
         motorTest.stage = 0;
         motorTest.startCounts = 0;
         return;
@@ -1071,7 +1061,6 @@ static void Dispatch(const Request *request)
     }
     active.type = request->type;
     active.id = request->id;
-    active.startedMs = lastHostMs;
 }
 
 static void HostByte(uint8_t byte)
@@ -1185,11 +1174,6 @@ static void PollAutoStart(bool monitorBusy)
 {
     if (!AutoSequenceActive()) return;
     uint32_t now = HAL_GetTick();
-    if ((uint32_t)(now - zAutoStartedMs) >= ROBOT_Z_AUTO_TIMEOUT_MS)
-    {
-        FailAutoStart();
-        return;
-    }
     switch (zAutoStage)
     {
         case AUTO_Z_DELAY:
@@ -1263,16 +1247,6 @@ static void PollAction(bool monitorBusy)
     }
     if (xLimit.active)
     {
-        if (HAL_GetTick() - xLimit.startedMs >= ROBOT_X_LIMIT_TIMEOUT_MS)
-        {
-            ArmLimit_Abort();
-            bool autoHome = xLimit.autoHome;
-            xLimit.active = false;
-            xLimit.autoHome = false;
-            if (autoHome) xAutoHomeFailed = true;
-            else CalxFail(xLimit.id, "timeout");
-            return;
-        }
         if (monitorBusy) return;
         const char *reason = NULL;
         HAL_StatusTypeDef status = ArmLimit_Step(&reason);
@@ -1336,11 +1310,6 @@ static void PollAction(bool monitorBusy)
     }
     if (motorTest.active)
     {
-        if (HAL_GetTick() - motorTest.startedMs >= MOTOR_TEST_TIMEOUT_MS)
-        {
-            MotorTestFinish(false, "timeout");
-            return;
-        }
         if (monitorBusy) return;
         const char *reason = NULL;
         HAL_StatusTypeDef status = MotorTestStep(&reason);
@@ -1350,13 +1319,6 @@ static void PollAction(bool monitorBusy)
     }
     if (active.type == CMD_UNKNOWN) return;
     bool arm = active.type == CMD_ACTUATE;
-    uint32_t timeout = arm ? ROBOT_OPERATOR_TIMEOUT_MS : ROBOT_DRIVE_TIMEOUT_MS;
-    if (arm && active.stage == MOVE_TOOL) timeout = ROBOT_ARM_MOVE_TIMEOUT_MS;
-    if (HAL_GetTick() - active.startedMs >= timeout)
-    {
-        Stop(arm ? ROBOT_OPERATOR_ID : ROBOT_CHASSIS_ID, "timeout");
-        return;
-    }
     if (arm)
     {
         const char *fault = Operator_Service();

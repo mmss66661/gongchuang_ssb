@@ -1125,12 +1125,19 @@ int main(void){
     /* 到位后还要等 300ms 停稳确认才回报 move_done，多给一个巡检周期。 */
     poll(170);
     expect("move_done");expect("\"ok\":true");assert(rpm==74&&queued[1]==25465);
+    /* 动作只按驱动器反馈、堵转、通信和心跳结束；超过旧的 7.8 s 仍应继续执行。 */
     driveReadyMs=tick+9000;
     send("{\"t\":\"move\",\"id\":7,\"x\":0.1,\"y\":0}\n",1600);
-    expect("\"reason\":\"timeout\"");
-    assert(!drivePending&&stops);
-    send("{\"t\":\"move\",\"id\":4,\"x\":3.9,\"y\":0}\n",1);expect("duration_range");
+    assert(drivePending&&stops==stopped);
+    poll(320);
+    expect("move_done");expect("\"ok\":true");
+    assert(!drivePending);
+    driveReadyMs=tick+1000;
+    send("{\"t\":\"move\",\"id\":4,\"x\":3.9,\"y\":0}\n",20);
+    assert(drivePending);
+    if (strstr(tx,"duration_range")) { fprintf(stderr,"long move unexpectedly rejected: %s\n",tx);exit(1); }
     send("{\"t\":\"stop\",\"id\":8}\n",1);
+    assert(!drivePending);
     motorStatus[ROBOT_X_ID]|=ZDT_STATUS_STALL_PROTECTION;
     poll(12);send(LOOK,2);expect("axis_stall");
     motorStatus[ROBOT_X_ID]=0;

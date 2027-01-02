@@ -38,8 +38,9 @@ extern ArmAxis lift, reach;
  * 2026-12-31 按实车放料位置再整体 +1.5°，取 180.6°。 */
 #define ARM_YAW_RATIO        1.0f
 #define ARM_YAW_ZERO_DEG     180.6f
-#define ARM_YAW_SPEED_DPS    150.0f
-#define ARM_LOOK_YAW_SPEED_DPS 150.0f
+/* 2027-01-02 达妙速度从 150°/s 降到 120°/s，减小到位时的过冲/振荡。 */
+#define ARM_YAW_SPEED_DPS    120.0f
+#define ARM_LOOK_YAW_SPEED_DPS 120.0f
 #define ARM_LOOK_READY_MS    1200u
 #define ARM_YAW_TOL_DEG       1.0f
 

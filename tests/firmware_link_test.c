@@ -436,6 +436,10 @@ static void CheckLimits(void)
     assert(ArmCadPosition(ROBOT_Z_ID,62585,96671,&position) && position==128121);
     assert(ArmCadPosition(ROBOT_Z_ID,6747,106150,&position) && position==137819);
     assert(!ArmCadPosition(ROBOT_Z_ID,9600,109222,&position));
+    /* 底限位相位偏高（实测到 35697）仍应配对；超过新容差 5120 才拒绝。 */
+    assert(ArmCadPosition(ROBOT_Z_ID,35604,0,&position) && position==35604);
+    assert(ArmCadPosition(ROBOT_Z_ID,36620,0,&position) && position==36620);
+    assert(!ArmCadPosition(ROBOT_Z_ID,36621,0,&position));
     /* 抬高姿态且 0x36 计数被清零时，同相位的 80 mm 低圈次远离底部，拒绝配对。 */
     assert(!ArmCadPosition(ROBOT_Z_ID,8217,0,&position));
     assert(!ArmCadPosition(ROBOT_Z_ID,8000,0,&position));

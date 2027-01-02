@@ -123,8 +123,11 @@ static inline bool ArmPhaseTargetAllowed(uint8_t id, uint16_t phase)
  * 结合 0x36 计数和 0x31 相位选出离底部端点最近的合法圈次。
  * 只接受底部停靠附近的圈次：若驱动器断电清零时 Z 没落到底（或主控在抬高姿态复位），
  * 同一相位还对应高 80 mm 的圈次，会把当前高度误认成低 80 mm，随后向 159 mm 抬升
- * 时顶到上机械限位。此时候选偏移远离 ARM_Z_MIN_POS，直接拒绝配对等人工降到底。 */
-#define ARM_Z_CAD_PAIR_TOL 4096
+ * 时顶到上机械限位。此时候选偏移远离 ARM_Z_MIN_POS，直接拒绝配对等人工降到底。
+ * 机械底限位实测相位约 35041~35697，比 ARM_Z_MIN_POS 高约 3541~4197 计数；
+ * 原容差 4096 会漏掉 35596 以上的底限位，导致“概率启动”失败。容差放到 5120
+ * （覆盖到 36620，仍远小于相邻圈次 65536 的间隔）。 */
+#define ARM_Z_CAD_PAIR_TOL 5120
 static inline bool ArmCadPosition(uint8_t id, int32_t phase, int64_t counts, int32_t *position)
 {
     if (id != ROBOT_Z_ID) return ArmPhasePosition(id, phase, position);
